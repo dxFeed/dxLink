@@ -15,10 +15,10 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@effect/platform-browser": "4.1.0",
-    "@foldkit/ui": "0.170.0",
-    "effect": "4.1.0",
-    "foldkit": "0.170.0",
+    "@effect/platform-browser": "4.1.5",
+    "@foldkit/ui": "0.171.0",
+    "effect": "4.1.5",
+    "foldkit": "0.171.0",
     "@dxfeed/dxlink-api": "workspace:*",
     "@dxfeed/dxlink-console-foldkit-core": "workspace:*",
     "@dxfeed/dxlink-console-foldkit-market-data": "workspace:*",
@@ -32,8 +32,8 @@
     "oxlint-tsgolint": "7.0.2003",
     "typescript": "^7.0.2",
     "vitest": "^5.0.2",
-    "@foldkit/devtools": "0.170.0",
-    "@foldkit/vite-plugin": "0.29.0",
+    "@foldkit/devtools": "0.171.0",
+    "@foldkit/vite-plugin": "0.29.1",
     "@tailwindcss/vite": "^4.3.3",
     "tailwindcss": "^4.3.3",
     "vite": "^8.3.1"

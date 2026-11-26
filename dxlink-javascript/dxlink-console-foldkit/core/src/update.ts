@@ -272,7 +272,7 @@ export const makeUpdate = <Services>(plugins: ReadonlyArray<RegisteredChannelPlu
         requestDialog: Dialog.init({ id: REQUEST_DIALOG_ID }),
       },
       commands: Array.flatMap(requestInits, ({ kind, requestInit }) =>
-        Command.mapMessages(requestInit.commands ?? [], toRequestMessage(kind))
+        Command.mapMessages(requestInit.commands, toRequestMessage(kind))
       ),
     }
   }
@@ -434,7 +434,7 @@ export const makeUpdate = <Services>(plugins: ReadonlyArray<RegisteredChannelPlu
                 model: modifyFields(model, {
                   requests: Record.set(kind, requestUpdate.model),
                 }),
-                commands: Command.mapMessages(requestUpdate.commands ?? [], toRequestMessage(kind)),
+                commands: Command.mapMessages(requestUpdate.commands, toRequestMessage(kind)),
               }
             },
           })
@@ -477,7 +477,7 @@ export const makeUpdate = <Services>(plugins: ReadonlyArray<RegisteredChannelPlu
                 model: dialogClose.model,
                 commands: [
                   ...(dialogClose.commands ?? []),
-                  ...Command.mapMessages(channelInit.commands ?? [], toChannelMessage(channelId)),
+                  ...Command.mapMessages(channelInit.commands, toChannelMessage(channelId)),
                   ScrollToChannel({ channelId }),
                 ],
               }
@@ -504,10 +504,7 @@ export const makeUpdate = <Services>(plugins: ReadonlyArray<RegisteredChannelPlu
                   model,
                   modifyFields(channel, { model: () => channelUpdate.model })
                 ),
-                commands: Command.mapMessages(
-                  channelUpdate.commands ?? [],
-                  toChannelMessage(channelId)
-                ),
+                commands: Command.mapMessages(channelUpdate.commands, toChannelMessage(channelId)),
               }
             },
           })

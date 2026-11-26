@@ -80,7 +80,7 @@ const readKeepalive = (value: unknown): Option.Option<Partial<KeepaliveConfig>> 
     ...some(read('acceptTimeout'), (acceptTimeout) => ({ acceptTimeout })),
   }
 
-  return Object.keys(keepalive).length === 0 ? Option.none() : Option.some(keepalive)
+  return Array.isArrayEmpty(Object.keys(keepalive)) ? Option.none() : Option.some(keepalive)
 }
 
 /**

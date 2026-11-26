@@ -114,15 +114,17 @@ const selectService =
     pipe(
       model.maybeDefinitions,
       Option.flatMap((definitions) =>
-        Option.map(findService(definitions, typeName), (service) =>
+        Option.map(findService(definitions, typeName), (service) => ({ definitions, service }))
+      ),
+      Option.match({
+        onNone: () => ({ model }),
+        onSome: ({ definitions, service }) =>
           withSelection(
             model,
             definitions,
             selectionOf(service, Summary.firstSupportedMethod(service))
-          )
-        )
-      ),
-      Option.getOrElse(() => ({ model }))
+          ),
+      })
     )
 
 /**
@@ -141,13 +143,15 @@ const selectMethod =
               service.methods,
               (method) => method.localName === localName && method.isSupported
             ),
-            Option.map((method) =>
-              withSelection(model, definitions, selectionOf(service, Option.some(method)))
-            )
+            Option.map((method) => ({ definitions, service, method }))
           )
         )
       ),
-      Option.getOrElse(() => ({ model }))
+      Option.match({
+        onNone: () => ({ model }),
+        onSome: ({ definitions, service, method }) =>
+          withSelection(model, definitions, selectionOf(service, Option.some(method))),
+      })
     )
 
 /** Replace the request text and ask for a verdict on it. */

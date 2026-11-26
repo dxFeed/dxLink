@@ -15,10 +15,10 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@effect/platform-browser": "4.1.0",
-    "@foldkit/ui": "0.170.0",
-    "effect": "4.1.0",
-    "foldkit": "0.170.0",
+    "@effect/platform-browser": "4.1.5",
+    "@foldkit/ui": "0.171.0",
+    "effect": "4.1.5",
+    "foldkit": "0.171.0",
     "@dxfeed/dxlink-api": "workspace:*"
   },
   "devDependencies": {
