@@ -2,7 +2,7 @@ import { Array, Duration, Effect, Queue, Schema, type Scope, Stream, pipe } from
 import { defineTaggedUnion } from 'foldkit/schema'
 
 import {
-  type DXLinkChannelState,
+  DXLinkChannelState,
   type DXLinkClient,
   DXLinkDepthOfMarket,
   type DXLinkError,
@@ -79,6 +79,9 @@ const toMessage = (event: DomEvent): Effect.Effect<Message> =>
 export const forwardEvents = (queue: Queue.Dequeue<DomEvent>, emit: Emit): Effect.Effect<void> =>
   pipe(
     Stream.fromQueue(queue),
+    Stream.takeUntil(
+      (event) => event._tag === 'ChangedState' && event.channelState === DXLinkChannelState.CLOSED
+    ),
     Stream.groupedWithin(MAX_BATCH_SIZE, FLUSH_INTERVAL),
     Stream.map(coalesceSnapshots),
     Stream.flattenIterable,
@@ -233,7 +236,9 @@ export const connectWith = (
     )
 
     yield* Effect.sync(() => emit(opened.succeeded))
-    yield* Effect.forkScoped(forwardEvents(events, emit))
+    if (opened.succeeded.channelState !== DXLinkChannelState.CLOSED) {
+      yield* forwardEvents(events, emit)
+    }
   }).pipe(Effect.catch((message) => emitFailedOpen(message, emit)))
 
 /**

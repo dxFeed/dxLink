@@ -80,13 +80,14 @@ export const toMessages = (
 
 /**
  * Emit what the call reports, one window at a time, each window stamped with the local time
- * it is emitted at. Runs until the queue is shut down.
+ * it is emitted at. A terminal event flushes the final window and finishes the worker.
  */
 const forwardEvents = (
   events: Queue.Dequeue<CallEvent>,
   emit: (message: Message) => void
 ): Effect.Effect<void> =>
   Stream.fromQueue(events).pipe(
+    Stream.takeUntil((event) => event._tag === 'Ended' || event._tag === 'Failed'),
     Stream.groupedWithin(EVENT_WINDOW_SIZE, EVENT_WINDOW),
     Stream.runForEach((window) =>
       Effect.map(Clock.currentTimeMillis, (millis) => {
@@ -207,12 +208,14 @@ export const makeConnect =
   ): Effect.Effect<void, never, Scope.Scope | RpcRegistry | RpcHandles | Services> =>
     Effect.gen(function* () {
       const events = yield* Effect.acquireRelease(Queue.unbounded<CallEvent>(), Queue.shutdown)
-      yield* Effect.forkScoped(forwardEvents(events, emit))
 
       const opened = yield* openCall(transport, channel, (event) => {
         Queue.offerUnsafe(events, event)
       })
       emit(opened)
+      if (opened._tag === 'SucceededOpenCall') {
+        yield* forwardEvents(events, emit)
+      }
     })
 
 /** The live side of a channel on the console's dxLink connection. */

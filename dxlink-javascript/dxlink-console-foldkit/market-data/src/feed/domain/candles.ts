@@ -1,3 +1,5 @@
+import { Schema } from 'effect'
+
 import { DXLinkFeed, FeedContract, FeedDataFormat } from '@dxfeed/dxlink-api'
 import type { DXLinkClient, DXLinkLogLevel, FeedEventData } from '@dxfeed/dxlink-api'
 
@@ -17,24 +19,27 @@ export type DXLinkCandleSubscription = Readonly<{
   fromTime: number
 }>
 
-export type DXLinkCandleEvent = {
-  eventType: 'Candle'
-  eventSymbol: string
-  eventFlags: number
-  index: number
-  time: number
-  open: number | 'NaN'
-  high: number | 'NaN'
-  low: number | 'NaN'
-  close: number | 'NaN'
-  volume: number | 'NaN'
-  [key: string]: number | string
-}
+const Price = Schema.Union([Schema.Finite, Schema.Literals(['NaN', 'Infinity', '-Infinity'])])
+export const Candle = Schema.Struct({
+  index: Schema.Finite,
+  time: Schema.Finite,
+  open: Price,
+  high: Price,
+  low: Price,
+  close: Price,
+  volume: Price,
+})
+export type Candle = typeof Candle.Type
 
-export type DXLinkCandleData = Readonly<{
-  isSnapshot: boolean
-  events: ReadonlyArray<Readonly<DXLinkCandleEvent>>
-}>
+type DXLinkCandleEvent = Candle &
+  FeedEventData &
+  Readonly<{
+    eventType: 'Candle'
+    eventSymbol: string
+    eventFlags: number
+  }>
+
+type CandleListener = (candles: ReadonlyArray<Candle>) => void
 
 const isCandleEvent = (event: FeedEventData): event is DXLinkCandleEvent =>
   event.eventType === 'Candle'
@@ -59,19 +64,19 @@ export type DXLinkCandlesOptions = Readonly<{
  * Candle aggregator over a HISTORY feed: configures the feed for COMPACT Candle events,
  * tracks snapshot and transaction flags, and maintains an index-sorted candle list.
  *
- * Listeners receive the whole list each time it changes, flagged as a snapshot when the
- * change replaced it rather than amended it.
+ * Listeners receive the complete committed series once per feed batch that changes it.
  */
 export class DXLinkCandles {
   private readonly feed: DXLinkFeed<FeedContract.HISTORY>
 
+  private symbol: string | undefined
   private isPartialSnapshot = false
   private isCompleteSnapshot = false
 
   private queue: Array<DXLinkCandleEvent> = []
-  private readonly events = new SortedList<DXLinkCandleEvent>((a, b) => a.index - b.index)
+  private readonly events = new SortedList<Candle>((a, b) => a.index - b.index)
 
-  private readonly listeners = new Set<(data: DXLinkCandleData) => void>()
+  private readonly listeners = new Set<CandleListener>()
 
   constructor(client: DXLinkClient, options: DXLinkCandlesOptions = {}) {
     this.feed = new DXLinkFeed(client, FeedContract.HISTORY, options)
@@ -99,7 +104,11 @@ export class DXLinkCandles {
       })
 
       this.feed.addEventListener((events) => {
-        events.filter(isCandleEvent).forEach(this.processEvent)
+        const committed = events.filter(isCandleEvent).map(this.processEvent)
+        if (committed.includes(true)) {
+          const candles = this.events.toArray().slice()
+          this.listeners.forEach((listener) => listener(candles))
+        }
       })
     } catch (error) {
       this.feed.close()
@@ -110,15 +119,20 @@ export class DXLinkCandles {
   getChannel = () => this.feed.getChannel()
 
   setSubscription = (subscription: DXLinkCandleSubscription): void => {
+    this.symbol = subscription.symbol
+    this.queue = []
+    this.events.clear()
+    this.isPartialSnapshot = false
+    this.isCompleteSnapshot = false
     this.feed.clearSubscriptions()
     this.feed.addSubscriptions({ type: 'Candle', ...subscription })
   }
 
-  addListener(listener: (data: DXLinkCandleData) => void): void {
+  addListener(listener: CandleListener): void {
     this.listeners.add(listener)
   }
 
-  removeListener(listener: (data: DXLinkCandleData) => void): void {
+  removeListener(listener: CandleListener): void {
     this.listeners.delete(listener)
   }
 
@@ -126,7 +140,10 @@ export class DXLinkCandles {
     this.feed.close()
   }
 
-  private processEvent = (event: DXLinkCandleEvent): void => {
+  private processEvent = (event: DXLinkCandleEvent): boolean => {
+    if (event.eventSymbol !== this.symbol) {
+      return false
+    }
     const eventFlags = parseEventFlags(event)
     if (eventFlags.snapshotBegin) {
       this.queue = []
@@ -142,7 +159,7 @@ export class DXLinkCandles {
     this.queue.push(event)
 
     if (eventFlags.txPending || this.isPartialSnapshot) {
-      return
+      return false
     }
 
     const isSnapshot = this.isCompleteSnapshot
@@ -157,16 +174,12 @@ export class DXLinkCandles {
       if (parseEventFlags(next).shouldBeRemoved) {
         return this.events.remove(next)
       }
-      this.events.insert(next)
+      const { index, time, open, high, low, close, volume } = next
+      this.events.insert({ index, time, open, high, low, close, volume })
 
       return true
     })
 
-    if (changes.includes(true)) {
-      const data = { isSnapshot, events: this.events.toArray() }
-      this.listeners.forEach((listener) => {
-        listener(data)
-      })
-    }
+    return isSnapshot || changes.includes(true)
   }
 }

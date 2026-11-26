@@ -13,7 +13,7 @@ import {
 import {
   type FeedConfig as AppliedFeedConfig,
   type DXLinkChannel,
-  type DXLinkChannelState,
+  DXLinkChannelState,
   type DXLinkClient,
   type DXLinkError,
   DXLinkFeed,
@@ -28,8 +28,7 @@ import {
 } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { Candles, Feed } from '../domain'
-import { CandleChartSink, removeSink, setSink } from '../live/chartSink'
-import { attempt, describe, reportFailure } from '../live/failure'
+import { attempt } from '../live/failure'
 import { type FeedHandle, FeedLive } from '../live/service'
 import { Message } from './message'
 import { type AppliedConfig, type Model, View } from './model'
@@ -50,8 +49,7 @@ export type FeedSignal =
   | Readonly<{ _tag: 'Config'; config: AppliedFeedConfig }>
   | Readonly<{ _tag: 'State'; state: DXLinkChannelState }>
   | Readonly<{ _tag: 'Error'; type: string; message: string }>
-  | Readonly<{ _tag: 'Candles'; generation: number; count: number }>
-  | Readonly<{ _tag: 'ChartFailure'; generation: number; reason: string }>
+  | Readonly<{ _tag: 'Candles'; generation: number; candles: ReadonlyArray<Candles.Candle> }>
 
 /**
  * Merge runs of event signals within one gathered batch.
@@ -65,6 +63,13 @@ export const coalesce = (signals: ReadonlyArray<FeedSignal>): ReadonlyArray<Feed
     Option.match(Array.last(merged), {
       onNone: () => Array.append(merged, signal),
       onSome: (previous) => {
+        if (
+          previous._tag === 'Candles' &&
+          signal._tag === 'Candles' &&
+          previous.generation === signal.generation
+        ) {
+          return Array.append(Array.dropRight(merged, 1), signal)
+        }
         if (previous._tag !== 'Events' || signal._tag !== 'Events') {
           return Array.append(merged, signal)
         }
@@ -102,11 +107,8 @@ const toMessage = (signal: FeedSignal): Effect.Effect<Message> =>
     Match.tag('Error', ({ type, message }) =>
       Effect.map(reportError({ type, message }), (error) => Message.ReportedChannelError({ error }))
     ),
-    Match.tag('Candles', ({ generation, count }) =>
-      Effect.succeed(Message.ReceivedCandles({ generation, candleCount: count }))
-    ),
-    Match.tag('ChartFailure', ({ generation, reason }) =>
-      Effect.succeed(Message.FailedDrawCandles({ generation, reason }))
+    Match.tag('Candles', ({ generation, candles }) =>
+      Effect.succeed(Message.ReceivedCandles({ generation, candles }))
     ),
     Match.exhaustive
   )
@@ -121,6 +123,9 @@ const pump = (
   emit: (message: Message) => void
 ): Effect.Effect<void> =>
   Stream.fromQueue(signals).pipe(
+    Stream.takeUntil(
+      (signal) => signal._tag === 'State' && signal.state === DXLinkChannelState.CLOSED
+    ),
     Stream.groupedWithin(MAX_BATCH, FLUSH_INTERVAL),
     Stream.runForEach((batch) =>
       Effect.forEach(
@@ -170,7 +175,10 @@ export const acquireWired = <Live, Wired>(
   )
 
 /** A channel that is open and listened to: its handle, and the Message that says it opened. */
-type OpenedHandle = Readonly<{ handle: FeedHandle; message: Message }>
+type OpenedHandle = Readonly<{
+  handle: FeedHandle
+  message: typeof Message.SucceededOpenChannel.Type
+}>
 
 type Offer = (signal: FeedSignal) => void
 
@@ -208,30 +216,20 @@ const openFeed = (
   )
 
 /**
- * Open the candle aggregator behind the chart view, drawing into `sink`. What it reports is
+ * Open the candle aggregator behind the chart view. What it reports is
  * stamped with the generation the channel is serving at that moment.
  */
 const openCandles = (
   client: DXLinkClient,
   channel: Model,
-  sink: CandleChartSink,
   offer: Offer
 ): Effect.Effect<OpenedHandle, string> =>
   acquireWired(
     () => new Candles.DXLinkCandles(client, feedOptions(channel.feed, channel.space)),
     (candles): OpenedHandle => {
       const generation = MutableRef.make(0)
-      candles.addListener((data) => {
-        const reportedUnder = MutableRef.get(generation)
-        // NOTE: this runs synchronously inside the WebSocket frame dispatch, which does
-        // not guard its listeners: an escaping throw would abort that frame for every
-        // other channel. A drawing failure is contained and reported instead.
-        try {
-          sink.push(data.events, data.isSnapshot)
-        } catch (error) {
-          offer({ _tag: 'ChartFailure', generation: reportedUnder, reason: describe(error) })
-        }
-        offer({ _tag: 'Candles', generation: reportedUnder, count: data.events.length })
+      candles.addListener((series) => {
+        offer({ _tag: 'Candles', generation: MutableRef.get(generation), candles: series })
       })
       const protocolChannel = candles.getChannel()
       protocolChannel.addStateChangeListener((state) => {
@@ -240,7 +238,7 @@ const openCandles = (
       protocolChannel.addErrorListener(offerError(offer))
 
       return {
-        handle: { _tag: 'Candles', candles, sink, generation },
+        handle: { _tag: 'Candles', candles, generation },
         message: opened(protocolChannel),
       }
     },
@@ -275,46 +273,11 @@ const holdHandle = (
     )
   })
 
-/** Make a channel's sink findable by its chart's Mount for the rest of the scope. */
-const registerSink = (
-  channelId: string,
-  sink: CandleChartSink
-): Effect.Effect<void, never, Scope.Scope> =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      setSink(channelId, sink)
-    }),
-    () =>
-      Effect.sync(() => {
-        removeSink(channelId, sink)
-      })
-  )
-
-/**
- * The candle channel of a chart view, with the sink its candles are drawn into. The sink is
- * registered only once the channel's handle is held, so a failed open registers nothing.
- */
-const holdCandles = (
-  client: DXLinkClient,
-  channel: Model,
-  offer: Offer
-): Effect.Effect<OpenedHandle, string, Scope.Scope | FeedLive> =>
-  Effect.gen(function* () {
-    const sink = yield* Effect.sync(() => new CandleChartSink())
-    const openedHandle = yield* holdHandle(
-      channel.channelId,
-      openCandles(client, channel, sink, offer)
-    )
-    yield* registerSink(channel.channelId, sink)
-
-    return openedHandle
-  })
-
 /**
  * The live side of one FEED channel, on the client `acquireClient` yields.
  *
  * Within the scope it runs in: the channel's dxLink object is open and its handle is in the
- * handles service, a chart channel's sink is registered for its Mount, and what the channel
+ * handles service, what the channel
  * reports is emitted in batches. All of that is released with the scope. The result of
  * opening is emitted once: `SucceededOpenChannel`, or `FailedOpenChannel` when the client is
  * not available or the channel could not be built, in which case nothing is left open.
@@ -338,16 +301,16 @@ export const connectWith =
       )
       const openedHandle = yield* View.match(channel.view, {
         Subscriptions: () => holdHandle(channel.channelId, openFeed(client, channel, offer)),
-        Chart: () => holdCandles(client, channel, offer),
+        Chart: () => holdHandle(channel.channelId, openCandles(client, channel, offer)),
       })
-      yield* Effect.forkScoped(pump(signals, emit))
-
-      return openedHandle.message
+      emit(openedHandle.message)
+      if (openedHandle.message.channelState !== DXLinkChannelState.CLOSED) {
+        yield* pump(signals, emit)
+      }
     }).pipe(
-      Effect.catch(reportFailure((error) => Message.FailedOpenChannel({ error }))),
-      Effect.flatMap((message) =>
-        Effect.sync(() => {
-          emit(message)
+      Effect.catch((reason) =>
+        Effect.map(reportError({ type: 'CONSOLE', message: reason }), (error) => {
+          emit(Message.FailedOpenChannel({ error }))
         })
       )
     )

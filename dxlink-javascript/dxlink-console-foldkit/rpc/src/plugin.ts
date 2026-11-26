@@ -67,6 +67,7 @@ export const rpcChannelPlugin = (
       view: Channel.view,
       summarize: Channel.summarize,
       close: Channel.close,
+      needsConnection: (model) => model.callState === 'Opening' || model.callState === 'Active',
       connect: Channel.connect,
       Model: Channel.Model,
       Message: Channel.Message,

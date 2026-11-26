@@ -30,6 +30,8 @@ export const feedChannelPlugin = defineChannelPlugin({
     view: Channel.view,
     summarize: Channel.summarize,
     close: Channel.close,
+    needsConnection: (model) =>
+      model.lifecycle._tag === 'Opening' || model.lifecycle._tag === 'Opened',
     connect: Channel.connect,
     Model: Channel.Model,
     Message: Channel.Message,

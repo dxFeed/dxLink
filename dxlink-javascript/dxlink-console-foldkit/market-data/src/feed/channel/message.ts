@@ -1,3 +1,4 @@
+import { Candle } from '../domain/candles'
 import { Schema } from 'effect'
 import { defineMessageUnion } from 'foldkit/message'
 
@@ -57,10 +58,8 @@ export const Message = defineMessageUnion({
   SubmittedCandleSubscription: {},
   SucceededSetCandleSubscription: { generation: Schema.Finite },
   FailedSetCandleSubscription: { generation: Schema.Finite, error: ReportedError },
-  SucceededMountChart: {},
-  FailedMountChart: { reason: Schema.String },
   /** `generation` names the candle subscription the report was produced under. */
-  ReceivedCandles: { generation: Schema.Finite, candleCount: Schema.Finite },
+  ReceivedCandles: { generation: Schema.Finite, candles: Schema.Array(Candle) },
   FailedDrawCandles: { generation: Schema.Finite, reason: Schema.String },
 })
 export type Message = typeof Message.Type

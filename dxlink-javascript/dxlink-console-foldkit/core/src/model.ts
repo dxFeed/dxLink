@@ -98,6 +98,14 @@ export const ChannelCard = defineTaggedUnion({
 })
 export type ChannelCard = typeof ChannelCard.Type
 
+/** Identity and initial plugin state published when a card needs live work. */
+export const OpenChannel = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.String,
+  model: ErasedChannel.Model,
+})
+export type OpenChannel = typeof OpenChannel.Type
+
 /**
  * One channel card.
  *
@@ -106,11 +114,8 @@ export type ChannelCard = typeof ChannelCard.Type
  * is what keeps every service's types, and dependencies, out of core.
  */
 export const ChannelEntry = Schema.Struct({
-  /** The card's own id, unique for the lifetime of the console. Not the protocol channel id. */
-  id: Schema.String,
-  kind: Schema.String,
+  ...OpenChannel.fields,
   card: ChannelCard,
-  model: ErasedChannel.Model,
 })
 export type ChannelEntry = typeof ChannelEntry.Type
 

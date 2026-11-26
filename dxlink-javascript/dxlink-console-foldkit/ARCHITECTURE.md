@@ -24,9 +24,9 @@ field. Each lives where Foldkit keeps things with a lifetime:
 | Live object                       | Home                                                                                                              | Lifetime                                                          |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `DXLinkWebSocketClient`           | ManagedResource `DxLinkClient` (`core/src/client.ts`)                                                             | while the Model holds a session                                   |
-| a channel's feed / DOM / RPC call | the scope core runs the plugin's `connect` in; findable by Commands through the plugin's `ChannelHandles` service | while the Model holds the channel's card open in the open session |
+| a channel's feed / DOM / RPC call | the scope core runs the plugin's `connect` in; findable by Commands through the plugin's `ChannelHandles` service | until protocol termination, card closure, or session end |
 | a loaded protobuf registry (RPC)  | a store in the RPC plugin's Layer, addressed by an id the Model keeps                                             | the most recently loaded few                                      |
-| a candle chart and what it drew   | a per-channel sink created in the channel's scope, attached to its element by a Mount                             | the same as its channel                                           |
+| a dxcharts-lite chart | the chart element, which draws the complete candle series from the channel Model | while the element is connected |
 
 Nothing in `update` opens or closes any of them. The Model says what should exist — a session,
 an open card — and the runtime makes it so: the client through its ManagedResource, the channels
@@ -136,14 +136,15 @@ reports everything through an `emit` callback — the result of opening, state, 
 plugin shapes what it emits, batching high-frequency data so `update` and the view run a few
 times a second rather than once per event, and stamping errors with the time they were observed.
 
-Core runs those Effects. One Subscription lives as long as the session and keeps the connected
-channels in step with the open cards in the Model: a card that appears is connected in a scope
-of its own, a card that is closed has its scope closed, and when the session ends every scope
-closes with the Stream. Foldkit restarts a Subscription when its dependencies change, which here
-would reconnect every channel whenever one was added, so the Stream is kept alive for the
-session and reads the current cards itself (Foldkit's `keepAliveEquivalence` with
-`readDependencies`), on a short interval. Closing a card is therefore a pure Model transition,
-and there is no path that ends a session but forgets its channels.
+The session owns a `SubscriptionRef` of cards that need live work. One Foldkit subscription
+publishes membership changes from the Model. The session stream consumes those changes and
+runs one scoped fiber per card. Opening or closing a sibling preserves existing workers.
+The fiber runs the connector and its event consumer together, so startup and forwarding
+defects both release the channel and reach the console error log.
+
+Protocol closure ends a DOM or FEED worker. RPC completion or failure flushes the final
+batch and ends the call worker. A terminal card keeps its display state while its live
+resources are released. Closing a card or disconnecting interrupts any remaining work.
 
 Commands that act on an open channel — add a subscription, configure, send — find its object in
 the plugin's `ChannelHandles` service, where `connect` registers it for as long as it is

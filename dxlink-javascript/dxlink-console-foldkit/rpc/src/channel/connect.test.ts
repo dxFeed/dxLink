@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Scope } from 'effect'
+import { Effect, Exit, Fiber, Option, Scope } from 'effect'
 import { describe, expect, test } from 'vitest'
 
 import { type CallEvent, unknownFailure } from '../call'
@@ -85,11 +85,14 @@ describe('connect', () => {
         const registryId = yield* loadRegistry
         const scope = yield* Scope.make()
 
-        yield* Scope.provide(
-          makeConnect(transport)(channel('1', registryId), (message) => {
-            messages.push(message)
-          }),
-          scope
+        yield* Effect.forkIn(
+          Effect.scoped(
+            makeConnect(transport)(channel('1', registryId), (message) => {
+              messages.push(message)
+            })
+          ),
+          scope,
+          { startImmediately: true }
         )
         const whileConnected = yield* handles.get('1')
         const stoppedWhileConnected = log.stopped
@@ -114,6 +117,42 @@ describe('connect', () => {
     ).toEqual({ symbol: 'AAPL' })
   })
 
+  test.each(['Ended', 'Failed'] as const)(
+    'releases the call after its final batch: %s',
+    async (tag) => {
+      const { transport, report, log } = makeTransport()
+      const messages: Array<Message> = []
+      await run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const registryId = yield* loadRegistry
+            const handles = yield* RpcHandles
+            const worker = yield* Effect.forkScoped(
+              Effect.scoped(
+                makeConnect(transport)(channel('1', registryId), (m) => messages.push(m))
+              ),
+              { startImmediately: true }
+            )
+            report({ _tag: 'Response', json: 'last' })
+            report(
+              tag === 'Ended'
+                ? { _tag: 'Ended' }
+                : { _tag: 'Failed', type: 'ERROR', message: 'failed' }
+            )
+            yield* Fiber.join(worker)
+            expect(messages.map((m) => m._tag)).toEqual([
+              'SucceededOpenCall',
+              'ReceivedResponses',
+              tag === 'Ended' ? 'EndedCall' : 'FailedCall',
+            ])
+            expect(yield* handles.get('1')).toEqual(Option.none())
+            expect(log.stopped).toBe(1)
+          })
+        )
+      )
+    }
+  )
+
   test('a stop that throws still removes the call, and closing the scope succeeds', async () => {
     const { transport, log } = makeTransport({ stopThrows: true })
 
@@ -123,9 +162,10 @@ describe('connect', () => {
         const registryId = yield* loadRegistry
         const scope = yield* Scope.make()
 
-        yield* Scope.provide(
-          makeConnect(transport)(channel('1', registryId), () => undefined),
-          scope
+        yield* Effect.forkIn(
+          Effect.scoped(makeConnect(transport)(channel('1', registryId), () => undefined)),
+          scope,
+          { startImmediately: true }
         )
         const closed = yield* Effect.exit(Scope.close(scope, Exit.void))
 
@@ -207,11 +247,14 @@ describe('connect', () => {
         const registryId = yield* loadRegistry
         const scope = yield* Scope.make()
 
-        yield* Scope.provide(
-          makeConnect(transport)(channel('1', registryId), (message) => {
-            messages.push(message)
-          }),
-          scope
+        yield* Effect.forkIn(
+          Effect.scoped(
+            makeConnect(transport)(channel('1', registryId), (message) => {
+              messages.push(message)
+            })
+          ),
+          scope,
+          { startImmediately: true }
         )
         report({ _tag: 'Response', json: 'a' })
         report({ _tag: 'Response', json: 'b' })

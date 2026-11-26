@@ -121,11 +121,14 @@ const connected = <A>(
 ): Effect.Effect<A, never, DomHandles> =>
   Effect.gen(function* () {
     const scope = yield* Scope.make()
-    yield* Scope.provide(
-      connectWith(server.client, channelModel, (message) => {
-        emitted.push(message)
-      }),
-      scope
+    yield* Effect.forkIn(
+      Effect.scoped(
+        connectWith(server.client, channelModel, (message) => {
+          emitted.push(message)
+        })
+      ),
+      scope,
+      { startImmediately: true }
     )
     const result = yield* whileConnected(scope)
     yield* Scope.close(scope, Exit.void)

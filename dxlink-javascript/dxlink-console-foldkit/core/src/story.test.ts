@@ -350,6 +350,22 @@ describe('channels', () => {
     )
   })
 
+  test('a connector defect closes the card and records the reason', () => {
+    const error = { type: 'CHANNEL_FAILED', message: 'Channel 1 (echo): failed', time: '12:00:00' }
+    story(
+      update,
+      given({ ...authorizedModel, maybeRequestKind: Option.some('echo') }),
+      message(requestMessage('hello')),
+      message(Message.ClickedOpenChannel()),
+      Command.resolve(ScrollToChannel, Message.CompletedScrollToChannel()),
+      message(Message.FailedChannelConnector({ channelId: '1', error })),
+      model((next) => {
+        expect(next.channels[0]?.card).toEqual(ChannelCard.Closed())
+        expect(next.errorLog.errors[0]).toMatchObject(error)
+      })
+    )
+  })
+
   test('a closed card cannot be expanded again', () => {
     story(
       update,

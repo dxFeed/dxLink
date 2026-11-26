@@ -35,15 +35,10 @@ export type ChannelSummary = Readonly<{
 /**
  * The live side of one channel.
  *
- * A scoped Effect that opens the channel's dxLink object for the Model it is given — the
- * channel as it was when its card appeared — registers what it must release with
- * `Effect.acquireRelease`, and reports everything that happens through `emit`: the result of
- * opening, state changes, data, errors. It never fails; a failure to open is a Message.
- *
- * The console runs it in a scope of its own and closes that scope when the card is closed or
- * the session ends, so releasing is the Effect's finalizers and nothing else. `emit` is
- * synchronous because dxLink listeners are plain callbacks; Messages emitted after the scope
- * closed are dropped.
+ * Open the protocol channel, emit its Messages, and run its event consumer here.
+ * Core runs this Effect in a card-owned scope. Finishing the Effect, closing the card,
+ * or ending the session releases its handles and listeners. Defects anywhere in the
+ * Effect reach core and are reported on the console.
  */
 export type ChannelConnect<Channel, ChannelMessage, Services = never> = (
   channel: Channel,
@@ -66,8 +61,7 @@ export type ChannelConnect<Channel, ChannelMessage, Services = never> = (
  *    its session lasts: a closed channel stays on screen as a record.
  *
  * The channel's live dxLink object is not the plugin's to open or close. `channel.connect`
- * describes it as a scoped Effect, and the console runs that Effect for exactly as long as the
- * Model holds the channel's card open in the current session; see {@link ChannelConnect}.
+ * describes it as a scoped Effect, and the console scopes that Effect to the live card in the current session; see {@link ChannelConnect}.
  *
  * The plugin reaches the connection through `DxLinkClient.get` inside its Commands. That and
  * this contract are the whole host API.
@@ -129,6 +123,8 @@ export type ChannelPlugin<
      * object behind it is released by the console, which stops running `connect`.
      */
     close: (channel: Channel) => Channel
+    /** Whether this card still needs a live worker. Defaults to true for open cards. */
+    needsConnection?: (channel: Channel) => boolean
     connect: ChannelConnect<Channel, ChannelMessage, Services>
     Model: Schema.Schema<Channel>
     Message: Schema.Schema<ChannelMessage>
@@ -165,6 +161,7 @@ export type RegisteredChannelPlugin<Services = never> = Readonly<{
   summarize: (channel: unknown) => Option.Option<ChannelSummary>
   close: (channel: unknown) => unknown
   clearErrors: (channel: unknown) => unknown
+  needsConnection: (model: unknown) => boolean
   connect: ChannelConnect<unknown, unknown, Services>
   requestModel: Schema.Schema<unknown>
   requestMessage: Schema.Schema<unknown>
@@ -235,6 +232,8 @@ export const defineChannelPlugin = <
       channel.isModel(model) ? Option.some(channel.summarize(model)) : Option.none(),
     close: (model) => (channel.isModel(model) ? channel.close(model) : model),
     clearErrors: (model) => (channel.isModel(model) ? channel.clearErrors(model) : model),
+    needsConnection: (model) =>
+      channel.isModel(model) && (channel.needsConnection?.(model) ?? true),
     connect: (model, emit) => (channel.isModel(model) ? channel.connect(model, emit) : Effect.void),
     requestModel: request.Model,
     requestMessage: request.Message,

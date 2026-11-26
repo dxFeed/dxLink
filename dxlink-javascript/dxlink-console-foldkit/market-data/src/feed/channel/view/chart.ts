@@ -5,16 +5,20 @@ import { Kit } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { CANDLE_SYMBOLS_DOC_URL, EPOCH_MILLIS_DOC_URL } from '../../../lib/orderSources'
 import { ICON_CANDLES, ICON_PLAY, docLink, withHelp } from '../../viewKit'
-import { MountChart } from '../command'
+import { CandleChart } from './candleChart'
 import { Message } from '../message'
-import type { ChartState, Model } from '../model'
+import type { ActiveCandleSubscription, ChartState, Model } from '../model'
+
+const EMPTY_CANDLES: ActiveCandleSubscription['candles'] = []
 
 /** Candle subscription form over a chart that draws whatever the subscription delivers. */
 export const chartView = (model: Model, state: ChartState, h: HtmlBuilder<Message>): Html => {
-  const candleCount = Option.match(state.maybeActive, {
-    onNone: () => 0,
-    onSome: (active) => active.candleCount,
-  })
+  const chart = CandleChart.withMessage(h)
+  const series = Option.getOrElse(state.maybeActive, () => ({
+    generation: state.lastGeneration,
+    candles: EMPTY_CANDLES,
+  }))
+  const candleCount = series.candles.length
 
   return h.div(
     [h.Class('flex flex-col gap-4')],
@@ -94,9 +98,10 @@ export const chartView = (model: Model, state: ChartState, h: HtmlBuilder<Messag
           h.div(
             [h.Class('relative')],
             [
-              h.div([
-                h.Class('h-[360px] w-full'),
-                h.OnMount(MountChart({ channelId: model.channelId })),
+              chart([
+                h.Class('block h-[360px] w-full'),
+                chart.Series(series),
+                chart.OnChartFailure((detail) => Message.FailedDrawCandles(detail)),
               ]),
               candleCount === 0
                 ? h.div(

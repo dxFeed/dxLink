@@ -32,6 +32,7 @@ export const Message = defineMessageUnion({
   GotRequestDialogMessage: { message: Dialog.Message },
   GotRequestMessage: { pluginId: Schema.String, message: ErasedRequest.Message },
   ClickedOpenChannel: {},
+  FailedChannelConnector: { channelId: Schema.String, error: ReportedError },
   GotChannelMessage: {
     channelId: Schema.String,
     message: ErasedChannel.Message,

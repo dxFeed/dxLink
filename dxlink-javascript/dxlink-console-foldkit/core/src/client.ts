@@ -1,7 +1,9 @@
-import { Effect } from 'effect'
+import { Effect, type SubscriptionRef } from 'effect'
 import { ManagedResource } from 'foldkit'
 
 import type { DXLinkWebSocketClient } from '@dxfeed/dxlink-api'
+
+import type { OpenChannel } from './model'
 
 /**
  * The client of the current session, together with the session it was built for.
@@ -9,10 +11,13 @@ import type { DXLinkWebSocketClient } from '@dxfeed/dxlink-api'
  * The session id travels with the client so that whoever reads the resource can tell a client
  * that belongs to the session in the Model from one that is about to be released.
  */
-export const DxLinkSession =
-  ManagedResource.tag<Readonly<{ sessionId: number; client: DXLinkWebSocketClient }>>()(
-    'DxLinkSession'
-  )
+export const DxLinkSession = ManagedResource.tag<
+  Readonly<{
+    sessionId: number
+    client: DXLinkWebSocketClient
+    membership: SubscriptionRef.SubscriptionRef<ReadonlyArray<OpenChannel>>
+  }>
+>()('DxLinkSession')
 
 /**
  * The dxLink client of the current session.

@@ -697,7 +697,7 @@ export const update = (model: Model, message: Message) =>
                 model: mapChart(model, (chart) =>
                   modifyFields(chart, {
                     lastGeneration: () => generation,
-                    maybeActive: () => Option.some({ generation, subscription, candleCount: 0 }),
+                    maybeActive: () => Option.some({ generation, subscription, candles: [] }),
                     maybeChartError: () => Option.none(),
                   })
                 ),
@@ -722,27 +722,19 @@ export const update = (model: Model, message: Message) =>
       ),
     }),
 
-    SucceededMountChart: () => ({ model }),
-
-    FailedMountChart: ({ reason }) => ({
-      model: mapChart(model, (state) =>
-        modifyFields(state, { maybeChartError: () => Option.some(reason) })
-      ),
-    }),
-
-    ReceivedCandles: ({ generation, candleCount }) => ({
+    ReceivedCandles: ({ generation, candles }) => ({
       model: mapActiveCandles(model, generation, (state) =>
         modifyFields(state, {
-          maybeActive: Option.map((active) =>
-            modifyFields(active, { candleCount: () => candleCount })
-          ),
+          maybeActive: Option.map((active) => modifyFields(active, { candles: () => candles })),
         })
       ),
     }),
 
     FailedDrawCandles: ({ generation, reason }) => ({
-      model: mapActiveCandles(model, generation, (state) =>
-        modifyFields(state, { maybeChartError: () => Option.some(reason) })
+      model: mapChart(model, (state) =>
+        state.lastGeneration === generation
+          ? modifyFields(state, { maybeChartError: () => Option.some(reason) })
+          : state
       ),
     }),
   })

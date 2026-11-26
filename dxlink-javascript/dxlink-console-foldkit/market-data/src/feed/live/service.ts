@@ -8,12 +8,11 @@ import {
 } from '@dxfeed/dxlink-console-foldkit-core'
 
 import type { Candles } from '../domain'
-import type { CandleChartSink } from './chartSink'
 
 /**
  * The live objects behind one FEED channel card.
  *
- * A candle channel holds, beside its aggregator, the sink its candles are drawn into and the
+ * A candle channel holds, its aggregator and the
  * generation of the subscription it is serving, which its reports are stamped with.
  */
 export type FeedHandle =
@@ -21,7 +20,6 @@ export type FeedHandle =
   | Readonly<{
       _tag: 'Candles'
       candles: Candles.DXLinkCandles
-      sink: CandleChartSink
       generation: MutableRef.MutableRef<number>
     }>
 

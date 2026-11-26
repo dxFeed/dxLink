@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest'
 
 import { DXLinkChannelState, DXLinkWebSocketClient } from '@dxfeed/dxlink-api'
 
-import { getSink } from '../live/chartSink'
+import { candleSeries } from './candles.fixture'
 import { FeedLive, feedLayer } from '../live/service'
 import { acquireWired, coalesce, connectWith } from './connect'
 import type { Message } from './message'
@@ -43,11 +43,14 @@ const connected = <During, After>(
   Effect.gen(function* () {
     const emitted: Array<Message> = []
     const scope = yield* Scope.make()
-    yield* Scope.provide(
-      connect(channel, (message) => {
-        emitted.push(message)
-      }),
-      scope
+    yield* Effect.forkIn(
+      Effect.scoped(
+        connect(channel, (message) => {
+          emitted.push(message)
+        })
+      ),
+      scope,
+      { startImmediately: true }
     )
     const during = yield* whileConnected
     yield* Scope.close(scope, Exit.void)
@@ -64,20 +67,18 @@ const handleTagOf = (channelId: string) =>
     return Option.map(maybeHandle, (handle) => handle._tag)
   })
 
-const hasSink = (channelId: string) => Effect.sync(() => Option.isSome(getSink(channelId)))
-
 describe('connect', () => {
   test('a subscriptions channel holds its feed while connected and releases it with the scope', async () => {
     const result = await run(
       connected(
         connectWith(unconnectedClient),
         subscriptionsChannel('feed-1'),
-        Effect.all({ handle: handleTagOf('feed-1'), hasSink: hasSink('feed-1') }),
+        handleTagOf('feed-1'),
         handleTagOf('feed-1')
       )
     )
 
-    expect(result.during).toEqual({ handle: Option.some('Feed'), hasSink: false })
+    expect(result.during).toEqual(Option.some('Feed'))
     expect(result.after).toEqual(Option.none())
     expect(result.emitted).toHaveLength(1)
     expect(result.emitted[0]).toMatchObject({
@@ -86,42 +87,19 @@ describe('connect', () => {
     })
   })
 
-  test('a chart channel registers its sink while connected and removes it with the scope', async () => {
+  test('a chart channel holds its handle while connected and releases it with the scope', async () => {
     const result = await run(
       connected(
         connectWith(unconnectedClient),
         chartChannel('chart-1'),
-        Effect.all({ handle: handleTagOf('chart-1'), hasSink: hasSink('chart-1') }),
-        Effect.all({ handle: handleTagOf('chart-1'), hasSink: hasSink('chart-1') })
+        handleTagOf('chart-1'),
+        handleTagOf('chart-1')
       )
     )
 
-    expect(result.during).toEqual({ handle: Option.some('Candles'), hasSink: true })
-    expect(result.after).toEqual({ handle: Option.none(), hasSink: false })
+    expect(result.during).toEqual(Option.some('Candles'))
+    expect(result.after).toEqual(Option.none())
     expect(result.emitted.map((message) => message._tag)).toEqual(['SucceededOpenChannel'])
-  })
-
-  test('the registered sink is the one the handle draws into', async () => {
-    const result = await run(
-      connected(
-        connectWith(unconnectedClient),
-        chartChannel('chart-2'),
-        Effect.gen(function* () {
-          const handles = yield* FeedLive
-          const maybeHandle = yield* handles.get('chart-2')
-
-          return Option.exists(
-            maybeHandle,
-            (handle) =>
-              handle._tag === 'Candles' &&
-              Option.exists(getSink('chart-2'), (sink) => sink === handle.sink)
-          )
-        }),
-        Effect.void
-      )
-    )
-
-    expect(result.during).toBe(true)
   })
 
   test('a failed open is emitted as a Message and leaves nothing behind', async () => {
@@ -134,12 +112,7 @@ describe('connect', () => {
       )
     )
     const chart = await run(
-      connected(
-        connectWith(noClient),
-        chartChannel('chart-3'),
-        Effect.all({ handle: handleTagOf('chart-3'), hasSink: hasSink('chart-3') }),
-        Effect.void
-      )
+      connected(connectWith(noClient), chartChannel('chart-3'), handleTagOf('chart-3'), Effect.void)
     )
 
     expect(subscriptions.during).toEqual(Option.none())
@@ -148,7 +121,7 @@ describe('connect', () => {
       _tag: 'FailedOpenChannel',
       error: { type: 'CONSOLE', message: 'Feed channel opened without an active connection' },
     })
-    expect(chart.during).toEqual({ handle: Option.none(), hasSink: false })
+    expect(chart.during).toEqual(Option.none())
     expect(chart.emitted).toHaveLength(1)
     expect(chart.emitted[0]).toMatchObject({
       _tag: 'FailedOpenChannel',
@@ -187,6 +160,13 @@ describe('connect', () => {
 })
 
 describe('coalesce', () => {
+  test('keeps the latest complete candle series for each consecutive generation', () => {
+    const first = { _tag: 'Candles', generation: 1, candles: candleSeries(2) } as const
+    const removal = { ...first, candles: candleSeries(1) }
+    const next = { ...first, generation: 2, candles: [] }
+    expect(coalesce([first, removal, next])).toEqual([removal, next])
+  })
+
   test('merges runs of event signals and keeps other signals in order', () => {
     const quote = { eventType: 'Quote', eventSymbol: 'AAPL' }
     const trade = { eventType: 'Trade', eventSymbol: 'AAPL' }
@@ -195,12 +175,12 @@ describe('coalesce', () => {
       coalesce([
         { _tag: 'Events', events: [quote] },
         { _tag: 'Events', events: [trade] },
-        { _tag: 'Candles', generation: 1, count: 3 },
+        { _tag: 'Candles', generation: 1, candles: candleSeries(3) },
         { _tag: 'Events', events: [quote] },
       ])
     ).toEqual([
       { _tag: 'Events', events: [quote, trade] },
-      { _tag: 'Candles', generation: 1, count: 3 },
+      { _tag: 'Candles', generation: 1, candles: candleSeries(3) },
       { _tag: 'Events', events: [quote] },
     ])
   })

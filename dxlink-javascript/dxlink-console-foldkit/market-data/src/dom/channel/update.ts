@@ -1,3 +1,4 @@
+import { DXLinkChannelState } from '@dxfeed/dxlink-api'
 import { Option } from 'effect'
 import type { Update } from 'foldkit'
 import { modifyFields } from 'foldkit/struct'
@@ -70,15 +71,20 @@ export const update = (model: Model, message: Message) =>
             lifecycle,
             {
               Opening: () =>
-                Lifecycle.Opened({
-                  protocolChannelId,
-                  parameters,
-                  channelState,
-                  applied,
-                  maybeSnapshot: Option.none(),
-                  acceptForm: INITIAL_ACCEPT_FORM,
-                  isConfigurationOpen: false,
-                }),
+                channelState === DXLinkChannelState.CLOSED
+                  ? Lifecycle.Closed({
+                      maybeProtocolChannelId: Option.some(protocolChannelId),
+                      maybeSnapshot: Option.none(),
+                    })
+                  : Lifecycle.Opened({
+                      protocolChannelId,
+                      parameters,
+                      channelState,
+                      applied,
+                      maybeSnapshot: Option.none(),
+                      acceptForm: INITIAL_ACCEPT_FORM,
+                      isConfigurationOpen: false,
+                    }),
             },
             (other): Lifecycle => other
           ),
@@ -103,9 +109,22 @@ export const update = (model: Model, message: Message) =>
     }),
 
     ChangedChannelState: ({ channelState }) => ({
-      model: modifyOpened(model, (opened) =>
-        modifyFields(opened, { channelState: () => channelState })
-      ),
+      model: modifyFields(model, {
+        lifecycle: (lifecycle) =>
+          Lifecycle.matchOrElse(
+            lifecycle,
+            {
+              Opened: (opened) =>
+                channelState === DXLinkChannelState.CLOSED
+                  ? Lifecycle.Closed({
+                      maybeProtocolChannelId: Option.some(opened.protocolChannelId),
+                      maybeSnapshot: opened.maybeSnapshot,
+                    })
+                  : modifyFields(opened, { channelState: () => channelState }),
+            },
+            (other) => other
+          ),
+      }),
     }),
 
     ChangedAppliedConfig: ({ applied }) => ({
@@ -175,6 +194,7 @@ export const close = (model: Model): Model =>
   modifyFields(model, {
     lifecycle: (lifecycle) =>
       Lifecycle.Closed({
+        maybeSnapshot: Option.none(),
         maybeProtocolChannelId: Lifecycle.match(lifecycle, {
           Opening: () => Option.none(),
           Opened: ({ protocolChannelId }) => Option.some(protocolChannelId),

@@ -1,17 +1,14 @@
-import { Effect, MutableRef, Option, Stream } from 'effect'
-import { Mount } from 'foldkit'
+import { Effect, MutableRef } from 'effect'
 import { describe, expect, test } from 'vitest'
 
 import { DXLinkFeed, DXLinkWebSocketClient, FeedContract } from '@dxfeed/dxlink-api'
 
 import { Candles, Feed } from '../domain'
-import { CandleChartSink, getSink } from '../live/chartSink'
 import { FeedLive, feedLayer } from '../live/service'
 import {
   AddSubscription,
   ClearSubscriptions,
   ConfigureFeed,
-  MountChart,
   RemoveSubscription,
   SetCandleSubscription,
 } from './command'
@@ -39,9 +36,8 @@ const putCandles = (channelId: string) =>
     const handles = yield* FeedLive
     const client = new DXLinkWebSocketClient()
     const candles = new Candles.DXLinkCandles(client)
-    const sink = new CandleChartSink()
     const generation = MutableRef.make(0)
-    yield* handles.put(channelId, { _tag: 'Candles', candles, sink, generation })
+    yield* handles.put(channelId, { _tag: 'Candles', candles, generation })
 
     return { candles, generation }
   })
@@ -184,21 +180,5 @@ describe('Commands on a candle channel', () => {
     )
 
     expect(message).toMatchObject({ _tag: 'FailedAddSubscription' })
-  })
-})
-
-describe('MountChart', () => {
-  test('fails for a channel with no live candle feed, and registers no sink for it', async () => {
-    const mount = MountChart({ channelId: 'never-opened' })
-    const messages = await Effect.runPromise(
-      Stream.runCollect(
-        Stream.take(mount.f(document.createElement('div'), Mount.liveViewStateChanges), 1)
-      )
-    )
-
-    expect(messages).toEqual([
-      { _tag: 'FailedMountChart', reason: 'The channel has no live candle feed to draw' },
-    ])
-    expect(Option.isNone(getSink('never-opened'))).toBe(true)
   })
 })

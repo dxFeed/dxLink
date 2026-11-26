@@ -1,10 +1,9 @@
 import { Effect, MutableRef, Option, Schema } from 'effect'
-import { Command, Mount } from 'foldkit'
+import { Command } from 'foldkit'
 
 import { type DXLinkFeed, type FeedContract, FeedDataFormat } from '@dxfeed/dxlink-api'
 
 import { Feed } from '../domain'
-import { getSink } from '../live/chartSink'
 import { attempt, describe, reportFailure } from '../live/failure'
 import { type FeedHandle, FeedLive } from '../live/service'
 import { Message } from './message'
@@ -147,7 +146,6 @@ export const SetCandleSubscription = Command.define('SetCandleSubscription', {
   execute: ({ channelId, generation, subscription }) =>
     withCandles(channelId, (handle) => {
       MutableRef.set(handle.generation, generation)
-      handle.sink.reset()
       handle.candles.setSubscription(subscription)
     }).pipe(
       Effect.as(Message.SucceededSetCandleSubscription({ generation })),
@@ -168,34 +166,4 @@ export const CopyEvents = Command.define('CopyEvents', {
       Effect.as(Message.SucceededCopyEvents()),
       Effect.catch(reportFailure((error) => Message.FailedCopyEvents({ error })))
     ),
-})
-
-/**
- * Build the candle chart in its container, drawing from the sink of the channel's handle.
- * The chart lives as long as the element; the candles it shows live in the sink, so a
- * rebuilt chart starts where the last one left off.
- *
- * It attaches to a sink and never makes one: a channel that is not connected has nothing to
- * draw, and the Mount fails instead.
- */
-export const MountChart = Mount.define('MountChart', {
-  args: { channelId: Schema.String },
-  messages: [Message.SucceededMountChart, Message.FailedMountChart],
-  execute: ({ element, channelId }) =>
-    Effect.gen(function* () {
-      if (!(element instanceof HTMLElement)) {
-        return yield* Effect.fail('The chart container is not an HTML element')
-      }
-      const maybeSink = yield* Effect.sync(() => getSink(channelId))
-      const sink = yield* Effect.mapError(
-        Effect.fromOption(maybeSink),
-        () => 'The channel has no live candle feed to draw'
-      )
-      yield* Effect.acquireRelease(
-        attempt(() => sink.attach(element)),
-        (detach) => Effect.ignore(attempt(detach))
-      )
-
-      return Message.SucceededMountChart()
-    }).pipe(Effect.catch((reason) => Effect.succeed(Message.FailedMountChart({ reason })))),
 })

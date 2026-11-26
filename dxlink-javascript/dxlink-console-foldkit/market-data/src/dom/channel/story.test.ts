@@ -77,6 +77,17 @@ describe('channel', () => {
     })
   })
 
+  test('a protocol closure preserves the channel id and refuses configuration', () => {
+    const ended = update(
+      openedModel,
+      Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })
+    ).model
+    expect(ended.lifecycle).toEqual(
+      Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.some(3) })
+    )
+    expect(update(ended, Message.ClickedApplyConfiguration()).commands).toBeUndefined()
+  })
+
   test('a channel that failed to open says so and says why', () => {
     story(
       update,
@@ -243,7 +254,9 @@ describe('channel', () => {
   test('closing leaves a closed record', () => {
     const closed = close(openedModel)
 
-    expect(closed.lifecycle).toEqual(Lifecycle.Closed({ maybeProtocolChannelId: Option.some(3) }))
+    expect(closed.lifecycle).toEqual(
+      Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.some(3) })
+    )
     expect(summarize(closed)).toEqual({
       subtitle: 'DOM · AAPL',
       maybeStatus: Option.some({ label: 'closed', tone: 'Neutral' }),
@@ -255,7 +268,7 @@ describe('channel', () => {
 
   test('a channel closed before it opened has no protocol id', () => {
     expect(close(channelInit.model).lifecycle).toEqual(
-      Lifecycle.Closed({ maybeProtocolChannelId: Option.none() })
+      Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.none() })
     )
   })
 
@@ -310,7 +323,9 @@ describe('channel', () => {
       message(succeededOpen),
       Command.expectNone(),
       model((next) => {
-        expect(next.lifecycle).toEqual(Lifecycle.Closed({ maybeProtocolChannelId: Option.none() }))
+        expect(next.lifecycle).toEqual(
+          Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.none() })
+        )
       })
     )
   })
@@ -321,7 +336,9 @@ describe('channel', () => {
       given(close(channelInit.model)),
       message(Message.FailedOpenDomChannel({ error: failure })),
       model((next) => {
-        expect(next.lifecycle).toEqual(Lifecycle.Closed({ maybeProtocolChannelId: Option.none() }))
+        expect(next.lifecycle).toEqual(
+          Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.none() })
+        )
         expect(next.errorLog.errors).toEqual([{ id: 1, ...failure }])
       })
     )

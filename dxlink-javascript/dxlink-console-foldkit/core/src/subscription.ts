@@ -1,16 +1,16 @@
 import {
   Array,
-  Duration,
+  Cause,
   Effect,
   Equal,
   Equivalence,
-  Exit,
+  Fiber,
   MutableHashMap,
   Option,
   Queue,
   Schema,
-  Scope,
   Stream,
+  SubscriptionRef,
 } from 'effect'
 import { Subscription } from 'foldkit'
 
@@ -22,12 +22,11 @@ import {
   type DXLinkError,
 } from '@dxfeed/dxlink-api'
 
-import * as ErasedChannel from './channel/erasedChannel'
 import type { RegisteredChannelPlugin } from './channel/plugin'
 import { type DxLinkClientService, DxLinkSession } from './client'
 import { reportError } from './domain/error'
 import { Message } from './message'
-import type { ClientStatus, ConnectionDetails, Model } from './model'
+import { type ClientStatus, type ConnectionDetails, type Model, OpenChannel } from './model'
 
 const toConnectionDetails = (details: DXLinkConnectionDetails): ConnectionDetails => ({
   clientVersion: details.clientVersion,
@@ -122,115 +121,90 @@ const streamMissingClient: Stream.Stream<ClientMessage> = Stream.fromEffect(
 const maybeOpenSessionId = (model: Model): Option.Option<number> =>
   model.session._tag === 'Open' ? Option.some(model.session.sessionId) : Option.none()
 
-/** One channel whose card is open: what `connect` needs, and the address its Messages carry. */
-const OpenChannel = Schema.Struct({
-  id: Schema.String,
-  kind: Schema.String,
-  model: ErasedChannel.Model,
-})
-export type OpenChannel = typeof OpenChannel.Type
-
-const openChannelsOf = (model: Model): ReadonlyArray<OpenChannel> =>
-  model.session._tag === 'Open'
-    ? Array.getSomes(
-        Array.map(model.channels, (channel) =>
-          channel.card._tag === 'Open'
-            ? Option.some({ id: channel.id, kind: channel.kind, model: channel.model })
-            : Option.none()
-        )
-      )
-    : []
-
-/** How often the open cards in the Model are compared with the channels that are connected. */
-const RECONCILE_INTERVAL = Duration.millis(50)
-
-/**
- * Keep the live channels in step with the Model for as long as one session lasts.
- *
- * Every open card is connected through its plugin in a scope of its own; a card that is closed
- * has its scope closed, and so has every card when the Stream ends with its session. The set of
- * cards changes without restarting the Stream — restarting would reconnect every channel — so
- * the Stream reads the current cards itself, on an interval.
- *
- * A channel is connected with its Model as first seen here. What it reports afterwards reaches
- * that Model as Messages, not through this Stream.
- */
+/** Run one scoped worker per live card. Completed workers stay indexed until their card
+ * leaves the membership stream, so a sibling opening cannot restart a finished call. */
 export const streamChannels = <Services>(
   plugins: ReadonlyArray<RegisteredChannelPlugin<Services>>,
-  readOpenChannels: () => ReadonlyArray<OpenChannel>
+  membership: Stream.Stream<ReadonlyArray<OpenChannel>>
 ): Stream.Stream<Message, never, Services> =>
   Stream.callback<Message, never, Services>((queue) =>
     Effect.gen(function* () {
-      const connected = MutableHashMap.empty<string, Scope.Closeable>()
+      const workers = MutableHashMap.empty<string, Fiber.Fiber<void>>()
+      const sessionScope = yield* Effect.scope
 
-      yield* Effect.addFinalizer(() =>
-        Effect.forEach(MutableHashMap.values(connected), (scope) => Scope.close(scope, Exit.void), {
-          discard: true,
-        })
-      )
-
-      const disconnect = (channelId: string, scope: Scope.Closeable) =>
-        Effect.sync(() => MutableHashMap.remove(connected, channelId)).pipe(
-          Effect.andThen(Scope.close(scope, Exit.void))
-        )
-
-      const connect = (channel: OpenChannel, plugin: RegisteredChannelPlugin<Services>) =>
+      const start = (channel: OpenChannel, plugin: RegisteredChannelPlugin<Services>) =>
         Effect.gen(function* () {
-          const scope = yield* Scope.make()
-          MutableHashMap.set(connected, channel.id, scope)
-
-          yield* Effect.forkIn(
-            Scope.provide(
-              plugin.connect(channel.model, (message) => {
-                Queue.offerUnsafe(
+          const run = Effect.suspend(() =>
+            plugin.connect(channel.model, (message) => {
+              Queue.offerUnsafe(
+                queue,
+                Message.GotChannelMessage({ channelId: channel.id, message })
+              )
+            })
+          ).pipe(
+            Effect.scoped,
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                if (Cause.hasInterruptsOnly(cause)) {
+                  return
+                }
+                const error = yield* reportError({
+                  type: 'CHANNEL_FAILED',
+                  message: `Channel ${channel.id} (${channel.kind}): ${Cause.pretty(cause)}`,
+                })
+                yield* Queue.offer(
                   queue,
-                  Message.GotChannelMessage({ channelId: channel.id, message })
+                  Message.FailedChannelConnector({ channelId: channel.id, error })
                 )
-              }),
-              scope
-            ),
-            scope
+              })
+            )
+          )
+          const fiber = yield* Effect.forkIn(run, sessionScope)
+          MutableHashMap.set(workers, channel.id, fiber)
+        })
+
+      yield* Stream.runForEach(membership, (wanted) =>
+        Effect.gen(function* () {
+          const ids = new Set(wanted.map((channel) => channel.id))
+          yield* Effect.forEach(
+            Array.fromIterable(workers),
+            ([id, fiber]) => {
+              if (ids.has(id)) {
+                return Effect.void
+              }
+              MutableHashMap.remove(workers, id)
+              return Fiber.interrupt(fiber)
+            },
+            { discard: true }
+          )
+          yield* Effect.forEach(
+            wanted,
+            (channel) =>
+              MutableHashMap.has(workers, channel.id)
+                ? Effect.void
+                : Option.match(
+                    Array.findFirst(plugins, (plugin) => plugin.kind === channel.kind),
+                    {
+                      onNone: () => Effect.void,
+                      onSome: (plugin) => start(channel, plugin),
+                    }
+                  ),
+            { discard: true }
           )
         })
-
-      const reconcile = Effect.gen(function* () {
-        const wanted = readOpenChannels()
-
-        yield* Effect.forEach(
-          Array.fromIterable(connected),
-          ([channelId, scope]) =>
-            Array.some(wanted, (channel) => channel.id === channelId)
-              ? Effect.void
-              : disconnect(channelId, scope),
-          { discard: true }
-        )
-
-        yield* Effect.forEach(
-          wanted,
-          (channel) =>
-            MutableHashMap.has(connected, channel.id)
-              ? Effect.void
-              : Option.match(
-                  Array.findFirst(plugins, (plugin) => plugin.kind === channel.kind),
-                  { onNone: () => Effect.void, onSome: (plugin) => connect(channel, plugin) }
-                ),
-          { discard: true }
-        )
-      })
-
-      return yield* Effect.forever(reconcile.pipe(Effect.andThen(Effect.sleep(RECONCILE_INTERVAL))))
+      )
     })
   )
 
 /**
- * Both Streams follow the open session: one listens to the client, the other runs the live
- * channels of the open cards. A new session restarts them; a reconnect does not.
+ * The session stream owns the workers. The membership entry publishes changes to the
+ * desired cards without restarting that stream or reconnecting its other channels.
  */
 export const makeSubscriptions = <Services>(
   plugins: ReadonlyArray<RegisteredChannelPlugin<Services>>
 ) =>
   Subscription.make<Model, Message, Services | DxLinkClientService>()((entry) => ({
-    client: entry(
+    sessionEvents: entry(
       { maybeSessionId: Schema.Option(Schema.Finite) },
       {
         modelToDependencies: (model) => ({
@@ -246,14 +220,19 @@ export const makeSubscriptions = <Services>(
                     (session) => session.sessionId === sessionId,
                     () => 'another session'
                   ),
-                  Effect.map(({ client }) => streamClient(client)),
+                  Effect.map(({ client, membership }) =>
+                    Stream.merge(
+                      streamClient(client),
+                      streamChannels(plugins, SubscriptionRef.changes(membership))
+                    )
+                  ),
                   Effect.orElseSucceed(() => streamMissingClient)
                 )
               ),
           }),
       }
     ),
-    channels: entry(
+    channelMembership: entry(
       {
         maybeSessionId: Schema.Option(Schema.Finite),
         channels: Schema.Array(OpenChannel),
@@ -261,16 +240,40 @@ export const makeSubscriptions = <Services>(
       {
         modelToDependencies: (model) => ({
           maybeSessionId: maybeOpenSessionId(model),
-          channels: openChannelsOf(model),
+          channels:
+            model.session._tag === 'Open'
+              ? model.channels
+                  .filter(
+                    (channel) =>
+                      channel.card._tag === 'Open' &&
+                      plugins.some(
+                        (plugin) =>
+                          plugin.kind === channel.kind && plugin.needsConnection(channel.model)
+                      )
+                  )
+                  .map(({ id, kind, model }) => ({ id, kind, model }))
+              : [],
         }),
-        // NOTE: only the session decides the Stream's lifetime. The cards are read live.
-        keepAliveEquivalence: Equivalence.make((self, that) =>
-          Equal.equals(self.maybeSessionId, that.maybeSessionId)
+        keepAliveEquivalence: Equivalence.make(
+          (self, that) =>
+            Equal.equals(self.maybeSessionId, that.maybeSessionId) &&
+            self.channels.length === that.channels.length &&
+            self.channels.every((channel, index) => channel.id === that.channels[index]?.id)
         ),
-        dependenciesToStream: ({ maybeSessionId }, readDependencies) =>
+        dependenciesToStream: ({ maybeSessionId, channels }, _readDependencies) =>
           Option.match(maybeSessionId, {
             onNone: () => Stream.empty,
-            onSome: () => streamChannels(plugins, () => readDependencies().channels),
+            onSome: (sessionId) =>
+              Stream.fromEffect(
+                DxLinkSession.get.pipe(
+                  Effect.flatMap((session) =>
+                    session.sessionId === sessionId
+                      ? SubscriptionRef.set(session.membership, channels)
+                      : Effect.void
+                  ),
+                  Effect.ignore
+                )
+              ).pipe(Stream.drain),
           }),
       }
     ),

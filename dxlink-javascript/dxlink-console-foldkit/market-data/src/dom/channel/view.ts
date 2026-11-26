@@ -287,6 +287,13 @@ export const view = Submodel.defineView<Model, Message>((model, h) =>
     Opened: (opened) => openedView(model.channelId, opened, h),
     FailedToOpen: () =>
       Kit.notice('The channel could not be opened. See the errors of this channel.', 'Danger', h),
-    Closed: () => Kit.notice('The channel is closed.', 'Neutral', h),
+    Closed: ({ maybeSnapshot }) =>
+      h.div(
+        [],
+        [
+          Kit.notice('The channel is closed.', 'Neutral', h),
+          Option.isSome(maybeSnapshot) ? orderBook(maybeSnapshot, h) : h.empty,
+        ]
+      ),
   })
 )

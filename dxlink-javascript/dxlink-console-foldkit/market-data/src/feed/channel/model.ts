@@ -1,3 +1,4 @@
+import { Candle } from '../domain/candles'
 import { Predicate, Schema } from 'effect'
 import { defineTaggedUnion } from 'foldkit/schema'
 
@@ -116,7 +117,7 @@ export type CandleSubscription = typeof CandleSubscription.Type
 export const ActiveCandleSubscription = Schema.Struct({
   generation: Schema.Finite,
   subscription: CandleSubscription,
-  candleCount: Schema.Finite,
+  candles: Schema.Array(Candle),
 })
 export type ActiveCandleSubscription = typeof ActiveCandleSubscription.Type
 

@@ -1,3 +1,4 @@
+import { candleSeries } from './candles.fixture'
 import { Option } from 'effect'
 import { Command, given, message, model, story } from 'foldkit/story'
 import { describe, expect, test } from 'vitest'
@@ -617,12 +618,28 @@ describe('events', () => {
 })
 
 describe('candle chart', () => {
+  test('a complete series replaces an earlier series when a candle disappears', () => {
+    story(
+      update,
+      given(chartModel),
+      ...subscribe(1),
+      message(Message.ReceivedCandles({ generation: 1, candles: candleSeries(2) })),
+      message(Message.ReceivedCandles({ generation: 1, candles: candleSeries(1) })),
+      model((next) =>
+        expect(Option.map(activeOf(next), (active) => active.candles)).toEqual(
+          Option.some(candleSeries(1))
+        )
+      )
+    )
+  })
+
   const chartOf = (next: Model) =>
     next.view._tag === 'Chart' ? Option.some(next.view.state) : Option.none()
 
   const activeOf = (next: Model) => Option.flatMap(chartOf(next), (state) => state.maybeActive)
 
-  const candleCountOf = (next: Model) => Option.map(activeOf(next), (active) => active.candleCount)
+  const candleCountOf = (next: Model) =>
+    Option.map(activeOf(next), (active) => active.candles.length)
 
   const chartErrorOf = (next: Model) =>
     Option.flatMap(chartOf(next), (state) => state.maybeChartError)
@@ -636,7 +653,7 @@ describe('candle chart', () => {
     story(
       update,
       given(chartModel),
-      message(Message.FailedMountChart({ reason: 'boom' })),
+      message(Message.FailedDrawCandles({ generation: 0, reason: 'boom' })),
       message(Message.UpdatedCandleFromTime({ value: '10x' })),
       message(Message.SubmittedCandleSubscription()),
       Command.expectExact(
@@ -660,7 +677,7 @@ describe('candle chart', () => {
             maybeActive: Option.some({
               generation: 1,
               subscription: { symbol: 'AAPL{=d}', fromTime: 10 },
-              candleCount: 0,
+              candles: [],
             }),
             maybeChartError: Option.none(),
           },
@@ -674,16 +691,16 @@ describe('candle chart', () => {
       update,
       given(chartModel),
       ...subscribe(1),
-      message(Message.ReceivedCandles({ generation: 1, candleCount: 5 })),
+      message(Message.ReceivedCandles({ generation: 1, candles: candleSeries(5) })),
       model((next) => {
         expect(candleCountOf(next)).toEqual(Option.some(5))
       }),
       ...subscribe(2),
-      message(Message.ReceivedCandles({ generation: 1, candleCount: 9 })),
+      message(Message.ReceivedCandles({ generation: 1, candles: candleSeries(9) })),
       model((next) => {
         expect(candleCountOf(next)).toEqual(Option.some(0))
       }),
-      message(Message.ReceivedCandles({ generation: 2, candleCount: 3 })),
+      message(Message.ReceivedCandles({ generation: 2, candles: candleSeries(3) })),
       model((next) => {
         expect(candleCountOf(next)).toEqual(Option.some(3))
       })
@@ -744,19 +761,6 @@ describe('candle chart', () => {
       message(Message.UpdatedCandleSymbol({ value: '  ' })),
       message(Message.SubmittedCandleSubscription()),
       Command.expectNone()
-    )
-  })
-
-  test('a chart that could not be mounted says why', () => {
-    story(
-      update,
-      given(chartModel),
-      message(Message.FailedMountChart({ reason: 'The channel has no live candle feed to draw' })),
-      model((next) => {
-        expect(chartErrorOf(next)).toEqual(
-          Option.some('The channel has no live candle feed to draw')
-        )
-      })
     )
   })
 })

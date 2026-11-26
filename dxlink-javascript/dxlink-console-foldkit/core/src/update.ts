@@ -485,6 +485,16 @@ export const makeUpdate = <Services>(plugins: ReadonlyArray<RegisteredChannelPlu
           })
         ),
 
+      FailedChannelConnector: ({ channelId, error }) =>
+        Option.match(findChannel(model, channelId), {
+          onNone: () => ({ model }),
+          onSome: (channel) => ({
+            model: modifyFields(writeChannel(model, closeChannel(channel)), {
+              errorLog: (log) => prependError(log, error),
+            }),
+          }),
+        }),
+
       GotChannelMessage: ({ channelId, message: channelMessage }) =>
         pipe(
           findChannel(model, channelId),

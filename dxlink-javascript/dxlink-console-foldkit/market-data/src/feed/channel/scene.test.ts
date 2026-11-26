@@ -1,6 +1,8 @@
+import { candleSeries } from './candles.fixture'
 import { Option } from 'effect'
 import {
   Command,
+  CustomElement,
   Mount,
   Subscription,
   all,
@@ -25,7 +27,6 @@ import {
   AddSubscription,
   ConfigureFeed,
   CopyEvents,
-  MountChart,
   RemoveSubscription,
   SetCandleSubscription,
 } from './command'
@@ -33,6 +34,7 @@ import { Feed } from '../domain'
 import { Message } from './message'
 import { init, update } from './update'
 import { view } from './view'
+import { CandleChart } from './view/candleChart'
 
 const succeededOpen = Message.SucceededOpenChannel({
   channelState: DXLinkChannelState.OPENED,
@@ -64,8 +66,6 @@ const quote = (bidPrice: number) => ({
   askPrice: 200,
   sequence: 9,
 })
-
-const acknowledgeChartMount = Mount.resolve(MountChart, Message.SucceededMountChart())
 
 const resolveFocusOption = Command.resolve(
   RadioGroup.FocusOption,
@@ -623,8 +623,6 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      Mount.expectExact(MountChart({ channelId: '2' })),
-      acknowledgeChartMount,
       expect(text('Set a subscription to load candles.')).toExist(),
       expect(text('Subscribe to load candles.')).toExist(),
       expect(label('Candle symbol')).toHaveValue('AAPL{=d}'),
@@ -636,7 +634,6 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      acknowledgeChartMount,
       click(role('button', { name: 'Subscribe' })),
       Command.expectExact(
         SetCandleSubscription({
@@ -651,7 +648,7 @@ describe('candle chart view', () => {
       ),
       expect(text('AAPL{=d} · 0 candles')).toExist(),
       expect(text('Loading candles…')).toExist(),
-      Subscription.emit(Message.ReceivedCandles({ generation: 1, candleCount: 1 })),
+      Subscription.emit(Message.ReceivedCandles({ generation: 1, candles: candleSeries(1) })),
       expect(text('AAPL{=d} · 1 candle')).toExist(),
       expect(text('Loading candles…')).toBeAbsent()
     )
@@ -661,7 +658,6 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      acknowledgeChartMount,
       click(role('button', { name: 'Subscribe' })),
       Command.resolve(
         SetCandleSubscription,
@@ -673,7 +669,7 @@ describe('candle chart view', () => {
         SetCandleSubscription,
         Message.SucceededSetCandleSubscription({ generation: 2 })
       ),
-      Subscription.emit(Message.ReceivedCandles({ generation: 1, candleCount: 8000 })),
+      Subscription.emit(Message.ReceivedCandles({ generation: 1, candles: candleSeries(2) })),
       expect(text('MSFT{=d} · 0 candles')).toExist(),
       expect(text('Loading candles…')).toExist()
     )
@@ -683,7 +679,6 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      acknowledgeChartMount,
       click(role('button', { name: 'Subscribe' })),
       Command.resolve(
         SetCandleSubscription,
@@ -697,7 +692,6 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      acknowledgeChartMount,
       type(label('Candle symbol'), ' '),
       expect(role('button', { name: 'Subscribe' })).toBeDisabled()
     )
@@ -707,7 +701,10 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      Mount.resolve(MountChart, Message.FailedMountChart({ reason: 'canvas unavailable' })),
+      CustomElement.emit(CandleChart, CandleChart.tag, 'chart-failure', {
+        generation: 0,
+        reason: 'canvas unavailable',
+      }),
       expect(role('alert')).toHaveText('canvas unavailable')
     )
   })
@@ -716,13 +713,15 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      acknowledgeChartMount,
       click(role('button', { name: 'Subscribe' })),
       Command.resolve(
         SetCandleSubscription,
         Message.SucceededSetCandleSubscription({ generation: 1 })
       ),
-      Subscription.emit(Message.FailedDrawCandles({ generation: 1, reason: 'bad candle' })),
+      CustomElement.emit(CandleChart, CandleChart.tag, 'chart-failure', {
+        generation: 1,
+        reason: 'bad candle',
+      }),
       expect(role('alert')).toHaveText('bad candle')
     )
   })
@@ -731,9 +730,7 @@ describe('candle chart view', () => {
     scene(
       { update, view },
       given(chartModel),
-      acknowledgeChartMount,
       Subscription.emit(Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })),
-      Mount.expectEnded(MountChart),
       expect(role('note')).toHaveText('The channel is closed and accepts no further input.'),
       expect(label('Candle symbol')).toBeAbsent()
     )

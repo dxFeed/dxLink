@@ -3,20 +3,19 @@ import { Match, Option } from 'effect'
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
 import type { ChannelStatus, ChannelSummary } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { Lifecycle, type Model } from './model'
+import { Lifecycle, type Model, type Opened } from './model'
 
 const OPENING_STATUS: ChannelStatus = { label: 'opening', tone: 'Warning' }
 
 const CLOSED_STATUS: ChannelStatus = { label: 'closed', tone: 'Neutral' }
 
-const openedStatus = (channelState: DXLinkChannelState): ChannelStatus =>
+const openedStatus = (channelState: Opened['channelState']): ChannelStatus =>
   Match.value(channelState).pipe(
     Match.withReturnType<ChannelStatus>(),
     Match.when(DXLinkChannelState.OPENED, () => ({
       label: 'streaming',
       tone: 'Success',
     })),
-    Match.when(DXLinkChannelState.CLOSED, () => CLOSED_STATUS),
     Match.when(DXLinkChannelState.REQUESTED, () => OPENING_STATUS),
     Match.exhaustive
   )

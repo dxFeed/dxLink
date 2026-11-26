@@ -33,7 +33,7 @@ export const Lifecycle = defineTaggedUnion({
     /** The parameters the channel was actually opened with. */
     parameters: Schema.Record(Schema.String, Schema.String),
     /** The protocol state of the channel, which the client moves on its own on a reconnect. */
-    channelState: ChannelState,
+    channelState: Schema.Literals([DXLinkChannelState.REQUESTED, DXLinkChannelState.OPENED]),
     applied: Config.AppliedConfig,
     /** `None` until the first snapshot arrives. */
     maybeSnapshot: Schema.Option(Book.DomSnapshot),
@@ -42,7 +42,10 @@ export const Lifecycle = defineTaggedUnion({
     isConfigurationOpen: Schema.Boolean,
   },
   FailedToOpen: {},
-  Closed: { maybeProtocolChannelId: Schema.Option(Schema.Finite) },
+  Closed: {
+    maybeProtocolChannelId: Schema.Option(Schema.Finite),
+    maybeSnapshot: Schema.Option(Book.DomSnapshot),
+  },
 })
 export type Lifecycle = typeof Lifecycle.Type
 

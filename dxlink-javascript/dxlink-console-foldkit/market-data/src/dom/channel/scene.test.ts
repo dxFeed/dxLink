@@ -1,6 +1,7 @@
 import { Option } from 'effect'
 import {
   Command,
+  Subscription,
   all,
   click,
   expect,
@@ -181,6 +182,17 @@ describe('channel', () => {
       ),
       expect(role('button', { name: 'Apply configuration' })).toBeAbsent(),
       expect(role('heading', { name: 'Order book' })).toBeAbsent()
+    )
+  })
+
+  test('server closure keeps the final book readable and removes the configuration form', () => {
+    scene(
+      channel,
+      given(withBookModel),
+      Subscription.emit(Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })),
+      expect(role('note')).toHaveText('The channel is closed.'),
+      expect(role('button', { name: 'Apply configuration' })).toBeAbsent(),
+      expect(role('table', { name: 'Bids' })).toExist()
     )
   })
 
