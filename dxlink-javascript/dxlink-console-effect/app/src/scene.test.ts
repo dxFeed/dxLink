@@ -1,3 +1,4 @@
+import { Component } from '@effect/ui'
 import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
 import { describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
@@ -33,7 +34,7 @@ describe('app shell', () => {
         .toHaveAttribute('aria-pressed', 'true')
         .click(themeButton('Dark'))
         .expectExact(SaveThemeMode)
-        .resolve(SaveThemeMode, undefined)
+        .resolve(SaveThemeMode, Component.noop)
         .expect(themeButton('Dark'))
         .toHaveAttribute('aria-pressed', 'true')
         .expect(themeButton('System'))

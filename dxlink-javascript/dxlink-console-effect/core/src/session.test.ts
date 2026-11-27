@@ -6,6 +6,7 @@ import { AsyncResult } from 'effect/reactivity'
 
 import { DXLinkAuthState, DXLinkConnectionState } from '@dxfeed/dxlink-api'
 
+import { ClientBuildError } from './client'
 import { EchoChannel, echoPlugin } from './echoPlugin.fixture'
 import {
   ScrollChannelIntoView,
@@ -60,9 +61,9 @@ describe('Session story', () => {
   it.effect('reports a client that could not be built', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(Session, baseProps)
-      s.layerFailed(AsyncResult.failure(Cause.fail('Invalid URL'))).emitted(
-        SessionEvents.FailedOpen({ reason: 'Invalid URL' })
-      )
+      s.layerFailed(
+        AsyncResult.failure(Cause.fail(new ClientBuildError({ cause: new Error('Invalid URL') })))
+      ).emitted(SessionEvents.FailedOpen({ reason: 'Invalid URL' }))
     })
   )
 })

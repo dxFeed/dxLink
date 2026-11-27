@@ -12,7 +12,7 @@ import {
 } from '@dxfeed/dxlink-api'
 
 import type { ChannelPlugin } from './channel/plugin'
-import { DxLinkClient, makeClientLayer } from './client'
+import { type ClientBuildError, DxLinkClient, makeClientLayer } from './client'
 import { ReportedError, reportError } from './domain/error'
 import { FailedChannelCard } from './kit/card'
 import {
@@ -153,6 +153,12 @@ const describeFailure = (failure: AsyncResult.Failure<never, unknown>): string =
     onSome: (error) => globalThis.String(error),
   })
 
+const describeClientFailure = (failure: AsyncResult.Failure<never, ClientBuildError>): string =>
+  Option.match(Cause.findErrorOption(failure.cause), {
+    onNone: () => Cause.pretty(failure.cause),
+    onSome: (error) => error.reason,
+  })
+
 /**
  * The session of one client, for a set of plugins: the `Session` component, which provides
  * {@link DxLinkClient} to the channels below it, and `SessionNoDeps`, which requires it, for
@@ -193,48 +199,47 @@ export const makeSession = (plugins: ReadonlyArray<ChannelPlugin>) => {
     ],
     view: (h) =>
       h.div.class('contents').children(
-        h.props.showChannels
-          ? h.section
-              .attr('aria-label', 'Channels')
-              .class('flex flex-col gap-4')
-              .children(
-                h.slots.toolbar,
-                Array.match(h.props.cards, {
-                  onEmpty: () => h.slots.empty,
-                  onNonEmpty: (cards) =>
-                    h.div.class('flex flex-col gap-4').children(
-                      Array.getSomes(
-                        Array.map(cards, (card) =>
-                          Option.map(findPlugin(card.kind), (plugin) =>
-                            h.div
-                              .key(card.id)
-                              .id(channelElementId(card.id))
-                              .class('scroll-mt-20')
-                              .onMount(ScrollChannelIntoView())
-                              .children(
-                                plugin.Channel(h, {
-                                  key: card.id,
-                                  props: { channelId: card.id, config: card.config },
-                                  onFailure: (failure) =>
-                                    SessionMessage.FailedChannel({
-                                      channelId: card.id,
-                                      reason: describeFailure(failure),
-                                    }),
-                                  fallback: () =>
-                                    FailedChannelCard(h, {
-                                      channelId: card.id,
-                                      label: plugin.label,
-                                      iconPath: plugin.iconPath,
-                                    }),
-                                })
-                              )
-                          )
+        h.props.showChannels &&
+          h.section
+            .attr('aria-label', 'Channels')
+            .class('flex flex-col gap-4')
+            .children(
+              h.slots.toolbar,
+              Array.match(h.props.cards, {
+                onEmpty: () => h.slots.empty,
+                onNonEmpty: (cards) =>
+                  h.div.class('flex flex-col gap-4').children(
+                    Array.getSomes(
+                      Array.map(cards, (card) =>
+                        Option.map(findPlugin(card.kind), (plugin) =>
+                          h.div
+                            .key(card.id)
+                            .id(channelElementId(card.id))
+                            .class('scroll-mt-20')
+                            .onMount(ScrollChannelIntoView())
+                            .children(
+                              plugin.Channel(h, {
+                                key: card.id,
+                                props: { channelId: card.id, config: card.config },
+                                onFailure: (failure) =>
+                                  SessionMessage.FailedChannel({
+                                    channelId: card.id,
+                                    reason: describeFailure(failure),
+                                  }),
+                                fallback: () =>
+                                  FailedChannelCard(h, {
+                                    channelId: card.id,
+                                    label: plugin.label,
+                                    iconPath: plugin.iconPath,
+                                  }),
+                              })
+                            )
                         )
                       )
-                    ),
-                })
-              )
-          : null
+                    )
+                  ),
+              })
+            )
       ),
   })
 
@@ -243,7 +248,7 @@ export const makeSession = (plugins: ReadonlyArray<ChannelPlugin>) => {
     (props: SessionProps) => makeClientLayer(props.sessionId, props.params),
     {
       onFailure: (failure) =>
-        SessionMessage.FailedBuildClient({ reason: describeFailure(failure) }),
+        SessionMessage.FailedBuildClient({ reason: describeClientFailure(failure) }),
       server: false,
     }
   )

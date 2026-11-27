@@ -1,6 +1,7 @@
 import { Component } from '@effect/ui'
 import { Html } from '@effect/ui/html'
 import { Layer, Option, String } from 'effect'
+import { FetchHttpClient } from 'effect/http'
 
 import { ChannelRequestEvents, Kit } from '@dxfeed/dxlink-console-effect-core'
 
@@ -22,7 +23,7 @@ import {
 } from './model'
 import {
   closePicker,
-  loadDefinitions,
+  definitionsOf,
   openPicker,
   selectEnumValue,
   selectMethod,
@@ -63,7 +64,7 @@ export const makeRpcRequestNoDeps = (options: RequestOptions) =>
           ? $.model
           : $.evolve({ load: Load.Loading() }).run(LoadDescriptorFile.make()),
       SucceededLoadDescriptors: ($, loaded) =>
-        loadDefinitions({ ...$.model, load: Load.Idle() }, loaded),
+        $.evolve({ load: Load.Idle(), maybeDefinitions: Option.some(definitionsOf(loaded)) }),
       FailedLoadDescriptors: ($, { source, reason }) =>
         $.evolve({
           load: Load.Failed({ error: `Could not load definitions from ${source}: ${reason}` }),
@@ -99,12 +100,15 @@ export const makeRpcRequestNoDeps = (options: RequestOptions) =>
     },
   })
 
-/** The RPC request form with its Commands and its query, over the plugin's registry store. */
+/**
+ * The RPC request form with its Commands and its query, over the plugin's registry store. The
+ * browser's `fetch` is provided here: the app composes plugins and provides no channel services.
+ */
 export const makeRpcRequest = (options: RequestOptions, store: RegistryStore) =>
   makeRpcRequestNoDeps(options).pipe(
     Component.provide(
       Layer.mergeAll(LoadDescriptorUrl.layer, LoadDescriptorFile.layer, ValidateRequest.layer).pipe(
-        Layer.provide(RpcRegistry.layerOf(store))
+        Layer.provide(Layer.mergeAll(RpcRegistry.layerOf(store), FetchHttpClient.layer))
       )
     )
   )

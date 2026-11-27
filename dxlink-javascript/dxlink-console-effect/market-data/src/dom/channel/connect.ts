@@ -18,8 +18,9 @@ import {
   reportError,
 } from '@dxfeed/dxlink-console-effect-core'
 
+import { ChannelFailure, attempt } from '../../lib/failure'
 import { Book, Config, Ladder } from '../domain'
-import { errorMessage, reportFailure } from '../failure'
+import { reportFailure } from '../failure'
 import { type DomHandle, DomHandles } from '../service'
 import { DomChannelMessage } from './message'
 import { ChannelState } from './model'
@@ -103,17 +104,12 @@ export const forwardEvents = (queue: Queue.Dequeue<DomEvent>, emit: Emit): Effec
  * Stop listening to a live channel and close it. The channel is closed even when removing a
  * listener throws.
  */
-const release = ({ dom, detach }: DomHandle): Effect.Effect<void, string> =>
-  Effect.try({
-    try: () => {
-      try {
-        detach()
-      } finally {
-        dom.close()
-      }
-    },
-    catch: errorMessage,
-  })
+const release = Effect.fnUntraced(function* ({ dom, detach }: DomHandle) {
+  const detached = yield* Effect.exit(attempt(detach))
+  yield* attempt(() => dom.close())
+
+  return yield* detached
+})
 
 /** A live channel that is being listened to, and what it said about itself when it opened. */
 export type OpenedDom = Readonly<{
@@ -131,79 +127,71 @@ export type OpenedDom = Readonly<{
  * behind: a channel that was constructed but could not be listened to or read is closed
  * before the Effect fails.
  */
-export const openDom = (
+export const openDom = Effect.fnUntraced(function* (
   client: DXLinkClient,
   config: Config.DomConfig,
   events: Queue.Enqueue<DomEvent>
-): Effect.Effect<OpenedDom, string> =>
-  Effect.gen(function* () {
-    const dom = yield* Effect.try({
-      try: () =>
-        new DXLinkDepthOfMarket(
-          client,
-          { symbol: config.symbol, sources: Array.fromIterable(Ladder.parseList(config.source)) },
-          {
-            ...(config.feed === '' ? {} : { feed: config.feed }),
-            ...(config.space === '' ? {} : { space: config.space }),
-            logLevel: DXLinkLogLevel.DEBUG,
-          }
-        ),
-      catch: errorMessage,
+): Effect.fn.Return<OpenedDom, ChannelFailure> {
+  const dom = yield* attempt(
+    () =>
+      new DXLinkDepthOfMarket(
+        client,
+        { symbol: config.symbol, sources: Array.fromIterable(Ladder.parseList(config.source)) },
+        {
+          ...(config.feed === '' ? {} : { feed: config.feed }),
+          ...(config.space === '' ? {} : { space: config.space }),
+          logLevel: DXLinkLogLevel.DEBUG,
+        }
+      )
+  )
+
+  const handleSnapshot = (
+    time: number,
+    bids: ReadonlyArray<DepthOfMarketOrder>,
+    asks: ReadonlyArray<DepthOfMarketOrder>
+  ) => {
+    Queue.offerUnsafe(
+      events,
+      DomEvent.Snapshot({
+        snapshot: { time, bids: Book.toOrders(bids), asks: Book.toOrders(asks) },
+      })
+    )
+  }
+  const handleConfig = (applied: DepthOfMarketConfig) => {
+    Queue.offerUnsafe(events, DomEvent.ChangedConfig({ applied: Config.toAppliedConfig(applied) }))
+  }
+  const handleState = (channelState: DXLinkChannelState) => {
+    Queue.offerUnsafe(events, DomEvent.ChangedState({ channelState }))
+  }
+  const handleError = (error: DXLinkError) => {
+    Queue.offerUnsafe(events, DomEvent.Failed({ type: error.type, message: error.message }))
+  }
+  const handle: DomHandle = {
+    dom,
+    detach: () => {
+      dom.removeSnapshotListener(handleSnapshot)
+      dom.removeConfigChangeListener(handleConfig)
+      dom.removeStateChangeListener(handleState)
+      dom.getChannel().removeErrorListener(handleError)
+    },
+  }
+
+  const succeeded = yield* attempt(() => {
+    dom.addSnapshotListener(handleSnapshot)
+    dom.addConfigChangeListener(handleConfig)
+    dom.addStateChangeListener(handleState)
+    dom.getChannel().addErrorListener(handleError)
+
+    return DomChannelMessage.SucceededOpenDomChannel({
+      protocolChannelId: dom.id,
+      parameters: describeChannelParameters(dom.getChannel().parameters),
+      channelState: dom.getState(),
+      applied: Config.toAppliedConfig(dom.getConfig()),
     })
+  }).pipe(Effect.tapError(() => Effect.ignore(release(handle))))
 
-    const handleSnapshot = (
-      time: number,
-      bids: ReadonlyArray<DepthOfMarketOrder>,
-      asks: ReadonlyArray<DepthOfMarketOrder>
-    ) => {
-      Queue.offerUnsafe(
-        events,
-        DomEvent.Snapshot({
-          snapshot: { time, bids: Book.toOrders(bids), asks: Book.toOrders(asks) },
-        })
-      )
-    }
-    const handleConfig = (applied: DepthOfMarketConfig) => {
-      Queue.offerUnsafe(
-        events,
-        DomEvent.ChangedConfig({ applied: Config.toAppliedConfig(applied) })
-      )
-    }
-    const handleState = (channelState: DXLinkChannelState) => {
-      Queue.offerUnsafe(events, DomEvent.ChangedState({ channelState }))
-    }
-    const handleError = (error: DXLinkError) => {
-      Queue.offerUnsafe(events, DomEvent.Failed({ type: error.type, message: error.message }))
-    }
-    const handle: DomHandle = {
-      dom,
-      detach: () => {
-        dom.removeSnapshotListener(handleSnapshot)
-        dom.removeConfigChangeListener(handleConfig)
-        dom.removeStateChangeListener(handleState)
-        dom.getChannel().removeErrorListener(handleError)
-      },
-    }
-
-    const succeeded = yield* Effect.try({
-      try: () => {
-        dom.addSnapshotListener(handleSnapshot)
-        dom.addConfigChangeListener(handleConfig)
-        dom.addStateChangeListener(handleState)
-        dom.getChannel().addErrorListener(handleError)
-
-        return DomChannelMessage.SucceededOpenDomChannel({
-          protocolChannelId: dom.id,
-          parameters: describeChannelParameters(dom.getChannel().parameters),
-          channelState: dom.getState(),
-          applied: Config.toAppliedConfig(dom.getConfig()),
-        })
-      },
-      catch: errorMessage,
-    }).pipe(Effect.tapError(() => Effect.ignore(release(handle))))
-
-    return { handle, succeeded }
-  })
+  return { handle, succeeded }
+})
 
 /**
  * Hold a live channel for the lifetime of the scope.
@@ -212,18 +200,18 @@ export const openDom = (
  * of the channel find it. When the scope closes the handle is removed, its listeners are
  * detached and the protocol channel is closed. A channel that fails to open registers nothing.
  */
-export const acquireHandle = <Acquired extends Readonly<{ handle: DomHandle }>>(
+export const acquireHandle = <Acquired extends Readonly<{ handle: DomHandle }>, E>(
   handles: ChannelHandles<DomHandle>,
   channelId: string,
-  open: Effect.Effect<Acquired, string>
-): Effect.Effect<Acquired, string, Scope.Scope> =>
+  open: Effect.Effect<Acquired, E>
+): Effect.Effect<Acquired, E, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.tap(open, ({ handle }) => handles.put(channelId, handle)),
     ({ handle }) => Effect.andThen(handles.take(channelId), Effect.ignore(release(handle)))
   )
 
-const emitFailedOpen = (message: string, emit: Emit): Effect.Effect<void> =>
-  Effect.map(reportFailure(message), (error) => {
+const emitFailedOpen = (failure: ChannelFailure, emit: Emit): Effect.Effect<void> =>
+  Effect.map(reportFailure(failure), (error) => {
     emit(DomChannelMessage.FailedOpenDomChannel({ error }))
   })
 
@@ -231,12 +219,12 @@ const emitFailedOpen = (message: string, emit: Emit): Effect.Effect<void> =>
  * The live side of one DOM channel on a given client: {@link connect} without the lookup of
  * the session's client.
  */
-export const connectWith = (
-  client: DXLinkClient,
-  channel: DomTarget,
-  emit: Emit
-): Effect.Effect<void, never, Scope.Scope | DomHandles> =>
-  Effect.gen(function* () {
+export const connectWith = Effect.fn('connectWith')(
+  function* (
+    client: DXLinkClient,
+    channel: DomTarget,
+    emit: Emit
+  ): Effect.fn.Return<void, ChannelFailure, Scope.Scope | DomHandles> {
     const handles = yield* DomHandles
     const events = yield* Queue.unbounded<DomEvent>()
     const opened = yield* acquireHandle(
@@ -245,11 +233,14 @@ export const connectWith = (
       openDom(client, channel.config, events)
     )
 
-    yield* Effect.sync(() => emit(opened.succeeded))
+    emit(opened.succeeded)
     if (opened.succeeded.channelState !== DXLinkChannelState.CLOSED) {
       yield* forwardEvents(events, emit)
     }
-  }).pipe(Effect.catch((message) => emitFailedOpen(message, emit)))
+  },
+  (effect, _client, _channel, emit) =>
+    Effect.catchTag(effect, 'ChannelFailure', (failure) => emitFailedOpen(failure, emit))
+)
 
 /**
  * The live side of one DOM channel.
@@ -265,10 +256,13 @@ export const connect: ChannelConnect<DomLive, DomChannelMessage, DomHandles | Dx
   emit
 ) =>
   Option.match(maybeConfig, {
-    onNone: () => emitFailedOpen('The configuration of this DOM channel could not be read', emit),
+    onNone: () =>
+      emitFailedOpen(
+        new ChannelFailure({ message: 'The configuration of this DOM channel could not be read' }),
+        emit
+      ),
     onSome: (config) =>
-      Effect.gen(function* () {
-        const client = yield* DxLinkClient
-        yield* connectWith(client, { channelId, config }, emit)
-      }),
+      Effect.flatMap(Effect.service(DxLinkClient), (client) =>
+        connectWith(client, { channelId, config }, emit)
+      ),
   })

@@ -20,7 +20,7 @@ import {
 /** "DOM #3": a card's title, from its plugin's label and its own sequential id. */
 export const channelTitle = (label: string, channelId: string): string => `${label} #${channelId}`
 
-const iconTile = <M>(h: Html.H<M>, iconPath: string, muted: boolean) =>
+const IconTile = <M>(h: Html.H<M>, iconPath: string, muted: boolean) =>
   h.span
     .class(
       muted
@@ -29,14 +29,12 @@ const iconTile = <M>(h: Html.H<M>, iconPath: string, muted: boolean) =>
     )
     .children(Icon(h, iconPath, 'size-5'))
 
-const heading = <M>(h: Html.H<M>, title: string, subheader: string, muted: boolean) =>
+const Heading = <M>(h: Html.H<M>, title: string, subheader: string, muted: boolean) =>
   h.div
     .class('min-w-0 grow')
     .children(
-      h.h3.class(muted ? `font-bold ${MUTED_TEXT_CLASS}` : 'font-bold').children(title),
-      subheader === ''
-        ? null
-        : h.p.class(`truncate text-sm ${MUTED_TEXT_CLASS}`).children(subheader)
+      h.h3.class('font-bold', muted && MUTED_TEXT_CLASS).children(title),
+      subheader !== '' && h.p.class(`truncate text-sm ${MUTED_TEXT_CLASS}`).children(subheader)
     )
 
 export type ChannelCardOptions<M, C> = Readonly<{
@@ -92,8 +90,8 @@ export const ChannelCard = <M, C extends View.Children<M>>(
     .class(CARD_CLASS)
     .children(
       h.header.class('flex items-center gap-3 p-4').children(
-        iconTile(h, options.iconPath, isClosed),
-        heading(h, title, subheader, isClosed),
+        IconTile(h, options.iconPath, isClosed),
+        Heading(h, title, subheader, isClosed),
         ChannelCardState.match(options.card, {
           Closed: () => Chip(h, 'closed', 'Neutral'),
           Open: ({ isErrorListOpen }) =>
@@ -127,23 +125,22 @@ export const ChannelCard = <M, C extends View.Children<M>>(
             ),
         })
       ),
-      isClosed
-        ? null
-        : h.div.class(isExpanded ? 'px-4 pb-4' : 'hidden px-4 pb-4').children(
-            Array.match(parameters, {
-              onEmpty: () => null,
-              onNonEmpty: (entries) =>
-                h.ul.class('mb-4 flex flex-wrap gap-1').children(
-                  Array.map(entries, ([key, text]) =>
-                    h.li
-                      .key(key)
-                      .class('max-w-full')
-                      .children(Chip(h, `${key}: ${text}`, 'Neutral'))
-                  )
-                ),
-            }),
-            options.children
-          )
+      !isClosed &&
+        h.div.class('px-4 pb-4', !isExpanded && 'hidden').children(
+          Array.match(parameters, {
+            onEmpty: () => null,
+            onNonEmpty: (entries) =>
+              h.ul.class('mb-4 flex flex-wrap gap-1').children(
+                Array.map(entries, ([key, text]) =>
+                  h.li
+                    .key(key)
+                    .class('max-w-full')
+                    .children(Chip(h, `${key}: ${text}`, 'Neutral'))
+                )
+              ),
+          }),
+          options.children
+        )
     )
 }
 
@@ -164,8 +161,8 @@ export const FailedChannelCard = <M>(
       h.header
         .class('flex items-center gap-3 p-4')
         .children(
-          iconTile(h, options.iconPath, true),
-          heading(h, title, 'This channel failed; see the connection errors.', true),
+          IconTile(h, options.iconPath, true),
+          Heading(h, title, 'This channel failed; see the connection errors.', true),
           Chip(h, 'failed', 'Danger')
         )
     )

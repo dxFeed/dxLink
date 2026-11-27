@@ -4,8 +4,8 @@ import { Effect, Option } from 'effect'
 
 import { ChannelRequestEvents } from '@dxfeed/dxlink-console-effect-core'
 
-import { Descriptors, Summary } from '../domain'
-import { binaryDescriptorSet } from '../domain/descriptors.fixture'
+import { Summary } from '../domain'
+import { registryOf } from '../domain/descriptors.fixture'
 import { REGISTRY_NOT_RETAINED } from '../service'
 import {
   LoadDescriptorFile,
@@ -23,7 +23,7 @@ import {
   validationOf,
 } from './index'
 
-const services = Summary.summarizeRegistry(Descriptors.parseDescriptorSet(binaryDescriptorSet()))
+const services = Summary.summarizeRegistry(registryOf())
 
 const options: RequestOptions = { descriptorSetUrl: '/proto/docs', isUrlLocked: false }
 const RpcRequest = makeRpcRequestNoDeps(options)

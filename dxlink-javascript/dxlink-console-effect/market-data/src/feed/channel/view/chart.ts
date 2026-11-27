@@ -78,22 +78,21 @@ export const ChartView = (h: Html.H<FeedChannelMessage>, state: ChartState) => {
           .class('block h-[360px] w-full')
           .series(series)
           .on('chart-failure', (detail) => FeedChannelMessage.FailedDrawCandles(detail)),
-        candleCount === 0
-          ? h.div
-              .class(
-                `absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-white dark:bg-zinc-900 ${Kit.DIVIDER_CLASS} ${Kit.MUTED_TEXT_CLASS}`
-              )
-              .children(
-                Kit.Icon(h, ICON_CANDLES, 'size-8'),
-                h.p
-                  .class('text-sm')
-                  .children(
-                    Option.isNone(state.maybeActive)
-                      ? 'Subscribe to load candles.'
-                      : 'Loading candles…'
-                  )
-              )
-          : null
+        candleCount === 0 &&
+          h.div
+            .class(
+              `absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-white dark:bg-zinc-900 ${Kit.DIVIDER_CLASS} ${Kit.MUTED_TEXT_CLASS}`
+            )
+            .children(
+              Kit.Icon(h, ICON_CANDLES, 'size-8'),
+              h.p
+                .class('text-sm')
+                .children(
+                  Option.isNone(state.maybeActive)
+                    ? 'Subscribe to load candles.'
+                    : 'Loading candles…'
+                )
+            )
       ),
       h.p.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children('Chart powered by DXCharts.')
     )

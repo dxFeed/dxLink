@@ -22,8 +22,13 @@ import { type CallHandle, RpcHandles, type RpcRegistry, resolveMethod } from '..
 import { RpcChannelMessage } from './message'
 import { stampJson } from './model'
 
-/** What the live side of a channel opens: the call its config names, filed under its card. */
-export type CallChannel = Readonly<{ channelId: string; config: Config }>
+/**
+ * What the live side of a channel opens: the call its config names, filed under its card.
+ * `None` when the card's config could not be read.
+ */
+export type CallChannel = Readonly<{ channelId: string; maybeConfig: Option.Option<Config> }>
+
+export const UNREADABLE_CONFIG = 'The configuration of this RPC channel could not be read.'
 
 const EVENT_WINDOW = Duration.millis(100)
 const EVENT_WINDOW_SIZE = 512
@@ -89,8 +94,8 @@ const forwardEvents = (
 /**
  * How a call reaches the wire: the connection it is made on, and the binding that makes it.
  *
- * `start` may throw when the call cannot be made at all; whatever the call reports
- * afterwards goes to `onEvent`.
+ * `start` fails when the call cannot be made at all; whatever the call reports afterwards
+ * goes to `onEvent`.
  */
 export type CallTransport<Client, Services> = Readonly<{
   client: Effect.Effect<Client, CallFailure, Services>
@@ -100,7 +105,7 @@ export type CallTransport<Client, Services> = Readonly<{
     method: DescMethod,
     request: ProtobufMessage,
     onEvent: (event: CallEvent) => void
-  ) => CallHandle
+  ) => Effect.Effect<CallHandle, CallFailure>
 }>
 
 /**
@@ -108,31 +113,19 @@ export type CallTransport<Client, Services> = Readonly<{
  *
  * The call is filed in the same uninterruptible step that starts it, so a call that is
  * running is always one the scope releases. Releasing removes it from the handles first and
- * then stops it, so it is no longer addressable whether or not stopping it throws.
+ * then stops it, so it is no longer addressable whether or not stopping it fails.
  */
-const acquireCall = (
+const acquireCall = Effect.fnUntraced(function* (
   channelId: string,
   start: Effect.Effect<CallHandle, CallFailure>
-): Effect.Effect<CallHandle, CallFailure, Scope.Scope | RpcHandles> =>
-  Effect.gen(function* () {
-    const handles = yield* RpcHandles
+): Effect.fn.Return<CallHandle, CallFailure, Scope.Scope | RpcHandles> {
+  const handles = yield* RpcHandles
 
-    return yield* Effect.acquireRelease(
-      Effect.tap(start, (handle) => handles.put(channelId, handle)),
-      (handle) =>
-        handles.take(channelId).pipe(
-          Effect.andThen(
-            Effect.try({
-              try: () => {
-                handle.stop()
-              },
-              catch: describeCallFailure,
-            })
-          ),
-          Effect.ignore
-        )
-    )
-  })
+  return yield* Effect.acquireRelease(
+    Effect.tap(start, (handle) => handles.put(channelId, handle)),
+    (handle) => Effect.andThen(handles.take(channelId), handle.stop)
+  )
+})
 
 /**
  * Resolve the call's descriptors from the registry the channel's config names, start the
@@ -142,12 +135,20 @@ const acquireCall = (
  * Everything that can fail is done before the call is started, so a failure leaves nothing
  * running.
  */
-const openCall = <Client, Services>(
-  transport: CallTransport<Client, Services>,
-  { channelId, config }: CallChannel,
-  onEvent: (event: CallEvent) => void
-): Effect.Effect<RpcChannelMessage, never, Scope.Scope | RpcRegistry | RpcHandles | Services> =>
-  Effect.gen(function* () {
+const openCall = Effect.fnUntraced(
+  function* <Client, Services>(
+    transport: CallTransport<Client, Services>,
+    { channelId, maybeConfig }: CallChannel,
+    onEvent: (event: CallEvent) => void
+  ): Effect.fn.Return<
+    RpcChannelMessage,
+    CallFailure,
+    Scope.Scope | RpcRegistry | RpcHandles | Services
+  > {
+    if (Option.isNone(maybeConfig)) {
+      return yield* unknownFailure(UNREADABLE_CONFIG)
+    }
+    const config = maybeConfig.value
     const { service, method } = yield* Effect.mapError(
       resolveMethod({
         registryId: config.registryId,
@@ -158,29 +159,23 @@ const openCall = <Client, Services>(
     )
     const client = yield* transport.client
 
-    const parsed = Descriptors.parseRequest(method.input, config.requestJson)
-    if ('error' in parsed) {
-      return yield* Effect.fail(unknownFailure(parsed.error))
-    }
+    const request = yield* Effect.mapError(
+      Descriptors.parseRequest(method.input, config.requestJson),
+      (error) => unknownFailure(error.message)
+    )
     const sentJson = yield* Effect.try({
-      try: () => formatWireJson(method, parsed.message),
+      try: () => formatWireJson(method, request),
       catch: describeCallFailure,
     })
 
-    yield* acquireCall(
-      channelId,
-      Effect.try({
-        try: () => transport.start(client, service, method, parsed.message, onEvent),
-        catch: describeCallFailure,
-      })
-    )
+    yield* acquireCall(channelId, transport.start(client, service, method, request, onEvent))
 
     return RpcChannelMessage.SucceededOpenCall({ sent: yield* stampJson(sentJson) })
-  }).pipe(
-    Effect.catch((failure) =>
-      Effect.map(reportError(failure), (error) => RpcChannelMessage.FailedOpenCall({ error }))
-    )
+  },
+  Effect.catch((failure) =>
+    Effect.map(reportError(failure), (error) => RpcChannelMessage.FailedOpenCall({ error }))
   )
+)
 
 /**
  * The live side of a channel over a given transport.
@@ -189,24 +184,26 @@ const openCall = <Client, Services>(
  * the scope closes, which stops it. Emits whether the call opened, then what it reports:
  * responses in windows of about a tenth of a second, its end, its failure. A call that cannot
  * be opened is a `FailedOpenCall` message, never a failure of the Effect.
+ *
+ * The call's events are offered to a queue from its listener, which runs outside any fiber;
+ * the queue exists before the call starts, so nothing it reports before forwarding begins is
+ * lost.
  */
-export const makeConnect =
-  <Client, Services>(transport: CallTransport<Client, Services>) =>
-  (
+export const makeConnect = <Client, Services>(transport: CallTransport<Client, Services>) =>
+  Effect.fnUntraced(function* (
     channel: CallChannel,
     emit: (message: RpcChannelMessage) => void
-  ): Effect.Effect<void, never, Scope.Scope | RpcRegistry | RpcHandles | Services> =>
-    Effect.gen(function* () {
-      const events = yield* Effect.acquireRelease(Queue.unbounded<CallEvent>(), Queue.shutdown)
+  ): Effect.fn.Return<void, never, Scope.Scope | RpcRegistry | RpcHandles | Services> {
+    const events = yield* Effect.acquireRelease(Queue.unbounded<CallEvent>(), Queue.shutdown)
 
-      const opened = yield* openCall(transport, channel, (event) => {
-        Queue.offerUnsafe(events, event)
-      })
-      emit(opened)
-      if (opened._tag === 'SucceededOpenCall') {
-        yield* forwardEvents(events, emit)
-      }
+    const opened = yield* openCall(transport, channel, (event) => {
+      Queue.offerUnsafe(events, event)
     })
+    emit(opened)
+    if (opened._tag === 'SucceededOpenCall') {
+      yield* forwardEvents(events, emit)
+    }
+  })
 
 /** The live side of a channel on the console's dxLink connection. */
 export const connect: ChannelConnect<

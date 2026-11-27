@@ -11,7 +11,7 @@ import {
   RpcChannelMessage,
   RpcChannelNoDeps,
   SendRequest,
-  UndecodableRpcConfig,
+  UNREADABLE_CONFIG,
   ValidateSendRequest,
   summarize,
 } from './index'
@@ -81,12 +81,31 @@ describe('opening a call', () => {
     })
   )
 
-  it('a config the channel cannot read fails the channel', () => {
-    assert.throws(
-      () => Story.start(RpcChannelNoDeps, { channelId: '9', config: { method: 'Issue' } }),
-      UndecodableRpcConfig
-    )
-  })
+  it.effect(
+    'a config the channel cannot read fails on its own card once its live side says so',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(RpcChannelNoDeps, {
+          channelId: '9',
+          config: { method: 'Issue' },
+        })
+        s.expectNone()
+        assert.deepStrictEqual(s.model.maybeConfig, Option.none())
+        assert.strictEqual(s.model.callState, 'Opening')
+        assert.deepStrictEqual(s.subscriptions, ['live:"9"'])
+        assert.deepInclude(summarize(s.model), { subtitle: '—', parameters: {} })
+        s.send(
+          RpcChannelMessage.FailedOpenCall({
+            error: { type: 'UNKNOWN', message: UNREADABLE_CONFIG, time: '10:00' },
+          })
+        )
+        assert.strictEqual(s.model.callState, 'Failed')
+        assert.deepStrictEqual(summarize(s.model).errors, [
+          { id: 1, type: 'UNKNOWN', message: UNREADABLE_CONFIG, time: '10:00' },
+        ])
+        assert.deepStrictEqual(s.subscriptions, [])
+      })
+  )
 
   it.effect(
     'a unary call shows exactly one request sent, and stops its live side once it ends',

@@ -6,7 +6,7 @@ import { Array, Effect, Layer, Option, Redacted, Schema, String } from 'effect'
 import { DXLinkAuthState, DXLinkConnectionState } from '@dxfeed/dxlink-api'
 
 import type { ChannelPlugin } from './channel/plugin'
-import { SessionClients } from './client'
+import { type ClientCallError, type SessionClientNotFound, SessionClients } from './client'
 import type { ConsoleConfig } from './domain/config'
 import { clearErrors, emptyErrorLog, prependError, reportError } from './domain/error'
 import { CARD_CLASS } from './kit/style'
@@ -25,14 +25,9 @@ import { AuthPanel } from './view/authPanel'
 import { ChannelsToolbar, NoChannels } from './view/channelsArea'
 import { ConnectionPanel } from './view/connectionPanel'
 
-const NO_SESSION = 'No connection is open.'
-
-const describeFailure = (cause: unknown): string =>
-  cause instanceof Error ? cause.message : globalThis.String(cause)
-
-/** A failure of the console itself rather than of the protocol, stamped for the error log. */
-const reportConsoleFailure = (cause: unknown) =>
-  reportError({ type: 'CONSOLE', message: describeFailure(cause) })
+/** A client call the console made that failed, stamped for the error log. */
+const reportClientFailure = (error: SessionClientNotFound | ClientCallError) =>
+  reportError({ type: 'CONSOLE', message: error.reason })
 
 /** Ask the client of a session to reconnect. The same client re-opens its own channels. */
 export class ReconnectClient extends Command.Service<ReconnectClient>()('console/ReconnectClient', {
@@ -44,21 +39,18 @@ export class ReconnectClient extends Command.Service<ReconnectClient>()('console
       const clients = yield* SessionClients
 
       return ({ sessionId }) =>
-        clients.get(sessionId).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(NO_SESSION),
-              onSome: (client) =>
-                Effect.try({ try: () => client.reconnect(), catch: describeFailure }),
-            })
-          ),
-          Effect.as(ConsoleMessage.SucceededReconnectClient()),
-          Effect.catch((cause) =>
-            Effect.map(reportConsoleFailure(cause), (error) =>
-              ConsoleMessage.FailedReconnectClient({ error })
+        clients
+          .call(sessionId, (client) => {
+            client.reconnect()
+          })
+          .pipe(
+            Effect.as(ConsoleMessage.SucceededReconnectClient()),
+            Effect.catch((error) =>
+              Effect.map(reportClientFailure(error), (reported) =>
+                ConsoleMessage.FailedReconnectClient({ error: reported })
+              )
             )
           )
-        )
     })
   )
 }
@@ -73,24 +65,18 @@ export class SetAuthToken extends Command.Service<SetAuthToken>()('console/SetAu
       const clients = yield* SessionClients
 
       return ({ sessionId, token }) =>
-        clients.get(sessionId).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(NO_SESSION),
-              onSome: (client) =>
-                Effect.try({
-                  try: () => client.setAuthToken(Redacted.value(token)),
-                  catch: describeFailure,
-                }),
-            })
-          ),
-          Effect.as(ConsoleMessage.SucceededSetAuthToken()),
-          Effect.catch((cause) =>
-            Effect.map(reportConsoleFailure(cause), (error) =>
-              ConsoleMessage.FailedSetAuthToken({ error })
+        clients
+          .call(sessionId, (client) => {
+            client.setAuthToken(Redacted.value(token))
+          })
+          .pipe(
+            Effect.as(ConsoleMessage.SucceededSetAuthToken()),
+            Effect.catch((error) =>
+              Effect.map(reportClientFailure(error), (reported) =>
+                ConsoleMessage.FailedSetAuthToken({ error: reported })
+              )
             )
           )
-        )
     })
   )
 }
@@ -371,7 +357,7 @@ export const makeConsole = (plugins: ReadonlyArray<ChannelPlugin>) => {
       ClickedReconnect: ($) =>
         Option.match(maybeSessionId($.model.session), {
           onNone: () => $.model,
-          onSome: (sessionId) => $.evolve({}).run(ReconnectClient.make({ sessionId })),
+          onSome: (sessionId) => $.run(ReconnectClient.make({ sessionId })),
         }),
 
       ClickedDisconnect: ($) => $.evolve({ session: Session.Idle(), cards: [] }),
@@ -405,7 +391,7 @@ export const makeConsole = (plugins: ReadonlyArray<ChannelPlugin>) => {
         }).run(StampError.make({ type: 'CONNECT_FAILED', message: reason })),
 
       FailedSessionChannel: ($, { channelId, reason }) =>
-        $.evolve({}).run(
+        $.run(
           StampError.make({ type: 'CHANNEL_FAILED', message: `Channel ${channelId}: ${reason}` })
         ),
 
@@ -433,7 +419,7 @@ export const makeConsole = (plugins: ReadonlyArray<ChannelPlugin>) => {
           onSome: (sessionId) =>
             String.isEmpty(token)
               ? $.model
-              : $.evolve({}).run(SetAuthToken.make({ sessionId, token: Redacted.make(token) })),
+              : $.run(SetAuthToken.make({ sessionId, token: Redacted.make(token) })),
         })
       },
 

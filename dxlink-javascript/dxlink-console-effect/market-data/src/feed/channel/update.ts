@@ -3,6 +3,7 @@ import { Array, Match, Option, Record, pipe } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
 import {
+  type ChannelProps,
   type ReportedError,
   clearErrors,
   closeChannelCard,
@@ -14,6 +15,7 @@ import {
 } from '@dxfeed/dxlink-console-effect-core'
 
 import { Feed } from '../domain'
+import { FeedConfigCodec } from '../request/model'
 import {
   AddSubscription,
   ClearSubscriptions,
@@ -90,22 +92,24 @@ const initialChartState = (): ChartState => ({
   maybeChartError: Option.none(),
 })
 
-/** A channel starts out being opened, in an open card; its live side then opens it. */
-export const initialFeedChannelModel = (
-  channelId: string,
-  config: Feed.FeedConfig
-): FeedChannelModel => ({
-  channelId,
-  feed: config.feed,
-  space: config.space,
-  lifecycle: Lifecycle.Opening(),
-  card: openChannelCard(),
-  errorLog: emptyErrorLog(),
-  view:
-    config.view === 'Chart'
+/**
+ * A channel starts out being opened, in an open card; its live side then opens it. A config
+ * that cannot be read reaches the live side as `None`, which reports it as a failed open; the
+ * card shows the subscriptions view, the one a request opens unless it asks for the chart.
+ */
+export const initFeedChannel = (props: ChannelProps): FeedChannelModel => {
+  const maybeConfig = FeedConfigCodec.decode(props.config)
+
+  return {
+    maybeConfig,
+    lifecycle: Lifecycle.Opening(),
+    card: openChannelCard(),
+    errorLog: emptyErrorLog(),
+    view: Option.exists(maybeConfig, (config) => config.view === 'Chart')
       ? View.Chart({ state: initialChartState() })
       : View.Subscriptions({ state: initialSubscriptionsState() }),
-})
+  }
+}
 
 // LIFECYCLE
 
@@ -403,9 +407,8 @@ export const update = FeedChannelDef.update(($, message) => {
             )
           ),
           Option.match({
-            onNone: () => $.set(model),
-            onSome: (subscription) =>
-              $.set(model).run(AddSubscription.make({ channelId, subscription })),
+            onNone: () => model,
+            onSome: (subscription) => $.run(AddSubscription.make({ channelId, subscription })),
           })
         )
       ),
@@ -430,9 +433,8 @@ export const update = FeedChannelDef.update(($, message) => {
             )
           ),
           Option.match({
-            onNone: () => $.set(model),
-            onSome: (subscription) =>
-              $.set(model).run(RemoveSubscription.make({ channelId, subscription })),
+            onNone: () => model,
+            onSome: (subscription) => $.run(RemoveSubscription.make({ channelId, subscription })),
           })
         )
       ),
@@ -447,7 +449,7 @@ export const update = FeedChannelDef.update(($, message) => {
     FailedRemoveSubscription: ({ error }) => withError(model, error),
 
     ClickedClearSubscriptions: () =>
-      whenOpened(model, () => $.set(model).run(ClearSubscriptions.make({ channelId }))),
+      whenOpened(model, () => $.run(ClearSubscriptions.make({ channelId }))),
 
     SucceededClearSubscriptions: () =>
       mapSubscriptions(model, (state) => UiStruct.evolve(state, { subscriptions: [] })),
@@ -519,9 +521,9 @@ export const update = FeedChannelDef.update(($, message) => {
     ClickedApplyConfiguration: () =>
       whenOpened(model, () =>
         Option.match(maybeSubscriptions(model), {
-          onNone: () => $.set(model),
+          onNone: () => model,
           onSome: ({ configuration }) =>
-            $.set(model).run(
+            $.run(
               ConfigureFeed.make({
                 channelId,
                 aggregationPeriod: configuration.aggregationPeriod,
@@ -587,9 +589,8 @@ export const update = FeedChannelDef.update(($, message) => {
           )
         ),
         Option.match({
-          onNone: () => $.set(model),
-          onSome: (rows) =>
-            $.set(model).run(CopyEvents.make({ text: JSON.stringify(rows, null, 2) })),
+          onNone: () => model,
+          onSome: (rows) => $.run(CopyEvents.make({ text: JSON.stringify(rows, null, 2) })),
         })
       ),
 
@@ -615,7 +616,7 @@ export const update = FeedChannelDef.update(($, message) => {
           maybeChart(model),
           Option.filter((state) => state.symbol.trim() !== ''),
           Option.match({
-            onNone: () => $.set(model),
+            onNone: () => model,
             onSome: (state) => {
               const generation = state.lastGeneration + 1
               const subscription = {

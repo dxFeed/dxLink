@@ -39,7 +39,7 @@ const statusChip = (connection: DXLinkConnectionState): ChannelStatus =>
     Match.exhaustive
   )
 
-const infoLine = (h: Html.H<ConsoleMessage>, label: string, value: string) =>
+const InfoLine = (h: Html.H<ConsoleMessage>, label: string, value: string) =>
   h.div
     .class(`text-xs leading-snug ${MUTED_TEXT_CLASS}`)
     .children(
@@ -125,26 +125,24 @@ export const ConnectionPanel = (
         .class(`flex flex-wrap items-center gap-x-4 gap-y-3 border-t p-4 ${DIVIDER_CLASS}`)
         .children(
           h.div.class('min-w-[200px] grow').children(
-            isConnected
-              ? [
-                  infoLine(
-                    h,
-                    'Client version',
-                    Option.match(maybeDetails, {
-                      onNone: () => '—',
-                      onSome: (details) => details.clientVersion,
-                    })
-                  ),
-                  infoLine(
-                    h,
-                    'Server version',
-                    Option.getOrElse(
-                      Option.flatMap(maybeDetails, (details) => details.maybeServerVersion),
-                      () => '—'
-                    )
-                  ),
-                ]
-              : null
+            isConnected && [
+              InfoLine(
+                h,
+                'Client version',
+                Option.match(maybeDetails, {
+                  onNone: () => '—',
+                  onSome: (details) => details.clientVersion,
+                })
+              ),
+              InfoLine(
+                h,
+                'Server version',
+                Option.getOrElse(
+                  Option.flatMap(maybeDetails, (details) => details.maybeServerVersion),
+                  () => '—'
+                )
+              ),
+            ]
           ),
           h.div.class('flex items-center gap-2').children(
             ErrorCenter(h, {

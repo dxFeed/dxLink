@@ -1,4 +1,4 @@
-import { Array, Option, Predicate, String, pipe } from 'effect'
+import { Array, Effect, Option, Predicate, Schema, String, pipe } from 'effect'
 
 import {
   type ConsoleConfigInput,
@@ -25,6 +25,21 @@ export type AppConsoleInput = Readonly<{
 
 const DESCRIPTOR_SET_URL_LOCK = 'descriptorSetUrl'
 
+/** A setting written as text: trimmed, and never blank. */
+const SettingText = Schema.Trim.pipe(Schema.decodeTo(Schema.NonEmptyString))
+
+/** Keepalive timings are whole seconds; anything else is a mistake worth reporting. */
+const Seconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+
+const SettingObject = Schema.Record(Schema.String, Schema.Unknown)
+
+const SettingList = Schema.Array(Schema.Unknown)
+
+const decodeText = Schema.decodeUnknownOption(SettingText)
+const decodeSeconds = Schema.decodeUnknownOption(Seconds)
+const decodeObject = Schema.decodeUnknownOption(SettingObject)
+const decodeList = Schema.decodeUnknownOption(SettingList)
+
 /** The fields a present value contributes to an object literal; none when it is absent. */
 const some = <Value, Fields extends object>(
   maybeValue: Option.Option<Value>,
@@ -32,56 +47,50 @@ const some = <Value, Fields extends object>(
 ): Fields | Record<string, never> =>
   Option.match(maybeValue, { onNone: () => ({}), onSome: toFields })
 
-const warn = (detail: string): void => {
-  console.warn(`Console configuration: ${detail}; falling back to the default.`)
-}
+const warn = (detail: string): Effect.Effect<void> =>
+  Effect.logWarning(`Console configuration: ${detail}; falling back to the default.`)
 
-const readString = (value: unknown, field: string): Option.Option<string> => {
+/**
+ * Decode one optional setting. An absent value is `None`; a present value that does not
+ * decode is `None` too, with a warning, so the layer below decides instead.
+ */
+const readSetting = Effect.fnUntraced(function* <A>(
+  value: unknown,
+  decode: (input: unknown) => Option.Option<A>,
+  detail: string
+): Effect.fn.Return<Option.Option<A>> {
   if (value === undefined) {
     return Option.none()
   }
-  if (!Predicate.isString(value) || String.isEmpty(value.trim())) {
-    warn(`\`${field}\` must be a non-empty string`)
-
-    return Option.none()
+  const decoded = decode(value)
+  if (Option.isNone(decoded)) {
+    yield* warn(detail)
   }
 
-  return Option.some(value.trim())
-}
+  return decoded
+})
 
-/** Keepalive timings are whole seconds; anything else is a mistake worth reporting. */
-const readSeconds = (value: unknown, field: string): Option.Option<number> => {
-  if (value === undefined) {
-    return Option.none()
-  }
-  if (!Predicate.isNumber(value) || !Number.isInteger(value) || value < 0) {
-    warn(`\`${field}\` must be a whole number of seconds`)
-
-    return Option.none()
-  }
-
-  return Option.some(value)
-}
-
-const readKeepalive = (value: unknown): Option.Option<Partial<KeepaliveConfig>> => {
-  if (value === undefined) {
-    return Option.none()
-  }
-  if (!Predicate.isObject(value)) {
-    warn('`keepalive` must be an object')
-
+const readKeepalive = Effect.fnUntraced(function* (
+  value: unknown
+): Effect.fn.Return<Option.Option<Partial<KeepaliveConfig>>> {
+  const maybeRecord = yield* readSetting(value, decodeObject, '`keepalive` must be an object')
+  if (Option.isNone(maybeRecord)) {
     return Option.none()
   }
   const read = (key: keyof KeepaliveConfig) =>
-    readSeconds(Predicate.hasProperty(value, key) ? value[key] : undefined, `keepalive.${key}`)
+    readSetting(
+      maybeRecord.value[key],
+      decodeSeconds,
+      `\`keepalive.${key}\` must be a whole number of seconds`
+    )
   const keepalive: Partial<KeepaliveConfig> = {
-    ...some(read('interval'), (interval) => ({ interval })),
-    ...some(read('timeout'), (timeout) => ({ timeout })),
-    ...some(read('acceptTimeout'), (acceptTimeout) => ({ acceptTimeout })),
+    ...some(yield* read('interval'), (interval) => ({ interval })),
+    ...some(yield* read('timeout'), (timeout) => ({ timeout })),
+    ...some(yield* read('acceptTimeout'), (acceptTimeout) => ({ acceptTimeout })),
   }
 
   return Array.isArrayEmpty(Object.keys(keepalive)) ? Option.none() : Option.some(keepalive)
-}
+})
 
 /**
  * Channel kinds from an untrusted list.
@@ -90,33 +99,33 @@ const readKeepalive = (value: unknown): Option.Option<Partial<KeepaliveConfig>> 
  * names mean anything, so validation happens where the plugin list is rather than here.
  * Duplicates and blanks go, since neither can have been meant.
  */
-const readKindList = (values: ReadonlyArray<unknown>, field: string): ReadonlyArray<string> => {
-  const kinds = pipe(
-    values,
-    Array.filter(Predicate.isString),
-    Array.map(String.trim),
-    Array.filter(String.isNonEmpty)
-  )
+const readKindList = Effect.fnUntraced(function* (
+  values: ReadonlyArray<unknown>,
+  field: string
+): Effect.fn.Return<ReadonlyArray<string>> {
+  const kinds = Array.getSomes(Array.map(values, (value) => decodeText(value)))
   if (kinds.length !== values.length) {
-    warn(`\`${field}\` contains entries that are not channel-kind names`)
+    yield* warn(`\`${field}\` contains entries that are not channel-kind names`)
   }
 
   return Array.dedupe(kinds)
-}
+})
 
 /**
  * Split the `locked` list into the field groups core understands and the descriptor-set URL,
  * which is the RPC plugin's business.
  */
-const readLocks = (
+const readLocks = Effect.fnUntraced(function* (
   values: ReadonlyArray<unknown>
-): Readonly<{ core: ReadonlyArray<ConsoleConfigLock>; descriptorSetUrl: boolean }> => {
+): Effect.fn.Return<
+  Readonly<{ core: ReadonlyArray<ConsoleConfigLock>; descriptorSetUrl: boolean }>
+> {
   const dropped = Array.filter(
     values,
     (value) => !isConsoleConfigLock(value) && value !== DESCRIPTOR_SET_URL_LOCK
   )
   if (Array.isArrayNonEmpty(dropped)) {
-    warn(
+    yield* warn(
       `\`locked\` names unknown fields (${Array.join(Array.map(dropped, globalThis.String), ', ')})`
     )
   }
@@ -125,23 +134,23 @@ const readLocks = (
     core: Array.dedupe(Array.filter(values, isConsoleConfigLock)),
     descriptorSetUrl: Array.contains(values, DESCRIPTOR_SET_URL_LOCK),
   }
-}
+})
 
-const readProperty = (record: object, key: string): unknown =>
-  Predicate.hasProperty(record, key) ? record[key] : undefined
-
-const readArray = (value: unknown, field: string): Option.Option<ReadonlyArray<unknown>> => {
-  if (value === undefined) {
-    return Option.none()
-  }
-  if (!Array.isArray(value)) {
-    warn(`\`${field}\` must be an array`)
-
+/** The kinds a list setting names, or `None` when it is absent, malformed or names none. */
+const readKinds = Effect.fnUntraced(function* (
+  value: unknown,
+  field: string
+): Effect.fn.Return<Option.Option<Array.NonEmptyReadonlyArray<string>>> {
+  const maybeValues = yield* readSetting(value, decodeList, `\`${field}\` must be an array`)
+  if (Option.isNone(maybeValues)) {
     return Option.none()
   }
 
-  return Option.some(value)
-}
+  return Option.liftPredicate(
+    yield* readKindList(maybeValues.value, field),
+    Array.isReadonlyArrayNonEmpty
+  )
+})
 
 /**
  * Read the profile a host injected into the page as `window.__DXLINK_CONFIG__` — the seam a
@@ -152,44 +161,50 @@ const readArray = (value: unknown, field: string): Option.Option<ReadonlyArray<u
  * because the argument is normally `window`, whose type knows nothing about a property a
  * host adds at serve time.
  */
-export const readInjectedConfig = (host: unknown): AppConsoleInput => {
-  const raw = Predicate.isObject(host) ? readProperty(host, '__DXLINK_CONFIG__') : undefined
-  if (raw === undefined) {
+export const readInjectedConfig = Effect.fn('readInjectedConfig')(function* (
+  host: unknown
+): Effect.fn.Return<AppConsoleInput> {
+  const raw = Predicate.hasProperty(host, '__DXLINK_CONFIG__') ? host.__DXLINK_CONFIG__ : undefined
+  const maybeConfig = yield* readSetting(
+    raw,
+    decodeObject,
+    '`window.__DXLINK_CONFIG__` must be an object'
+  )
+  if (Option.isNone(maybeConfig)) {
     return { core: {} }
   }
-  if (!Predicate.isObject(raw) || Array.isArray(raw)) {
-    warn('`window.__DXLINK_CONFIG__` must be an object')
-
-    return { core: {} }
-  }
-  const maybeLocks = Option.map(readArray(readProperty(raw, 'locked'), 'locked'), readLocks)
-  const maybeKinds = pipe(
-    readArray(readProperty(raw, 'channelKinds'), 'channelKinds'),
-    Option.map((values) => readKindList(values, 'channelKinds')),
-    Option.filter(Array.isReadonlyArrayNonEmpty)
+  const config = maybeConfig.value
+  const maybeLocks = yield* pipe(
+    yield* readSetting(config['locked'], decodeList, '`locked` must be an array'),
+    Option.match({
+      onNone: () => Effect.succeedNone,
+      onSome: (values) => Effect.asSome(readLocks(values)),
+    })
+  )
+  const maybeKinds = yield* readKinds(config['channelKinds'], 'channelKinds')
+  const maybeWsUrl = yield* readSetting(
+    config['wsUrl'],
+    decodeText,
+    '`wsUrl` must be a non-empty string'
+  )
+  const maybeKeepalive = yield* readKeepalive(config['keepalive'])
+  const maybeDescriptorSetUrl = yield* readSetting(
+    config['descriptorSetUrl'],
+    decodeText,
+    '`descriptorSetUrl` must be a non-empty string'
   )
 
   return {
     core: {
-      ...some(readString(readProperty(raw, 'wsUrl'), 'wsUrl'), (wsUrl) => ({ wsUrl })),
-      ...some(readKeepalive(readProperty(raw, 'keepalive')), (keepalive) => ({ keepalive })),
+      ...some(maybeWsUrl, (wsUrl) => ({ wsUrl })),
+      ...some(maybeKeepalive, (keepalive) => ({ keepalive })),
       ...some(maybeKinds, (channelKinds) => ({ channelKinds })),
       ...some(maybeLocks, (locks) => ({ locked: locks.core })),
     },
-    ...some(
-      readString(readProperty(raw, 'descriptorSetUrl'), 'descriptorSetUrl'),
-      (descriptorSetUrl) => ({ descriptorSetUrl })
-    ),
+    ...some(maybeDescriptorSetUrl, (descriptorSetUrl) => ({ descriptorSetUrl })),
     ...some(maybeLocks, (locks) => ({ descriptorSetUrlLocked: locks.descriptorSetUrl })),
   }
-}
-
-const readParam = (params: URLSearchParams, name: string): Option.Option<string> =>
-  pipe(
-    Option.fromNullishOr(params.get(name)),
-    Option.map(String.trim),
-    Option.filter(String.isNonEmpty)
-  )
+})
 
 /**
  * Read the profile from the page URL's query string, so a link can carry a whole debugging
@@ -199,19 +214,27 @@ const readParam = (params: URLSearchParams, name: string): Option.Option<string>
  * worth putting in a link, and the connection form already exposes it. Locking is absent
  * too, by design — only the injected config may pin a field.
  */
-export const readSearchConfig = (search: string): AppConsoleInput => {
+export const readSearchConfig = Effect.fn('readSearchConfig')(function* (
+  search: string
+): Effect.fn.Return<AppConsoleInput> {
   const params = new URLSearchParams(search)
-  const maybeKinds = pipe(
+  const maybeKinds = yield* pipe(
     Option.fromNullishOr(params.get('channels')),
-    Option.map((channels) => readKindList(channels.split(','), 'channels')),
-    Option.filter(Array.isReadonlyArrayNonEmpty)
+    Option.match({
+      onNone: () => Effect.succeedNone,
+      onSome: (channels) =>
+        Effect.map(
+          readKindList(String.split(channels, ','), 'channels'),
+          Option.liftPredicate(Array.isReadonlyArrayNonEmpty)
+        ),
+    })
   )
 
   return {
     core: {
-      ...some(readParam(params, 'ws'), (wsUrl) => ({ wsUrl })),
+      ...some(decodeText(params.get('ws')), (wsUrl) => ({ wsUrl })),
       ...some(maybeKinds, (channelKinds) => ({ channelKinds })),
     },
-    ...some(readParam(params, 'descriptors'), (descriptorSetUrl) => ({ descriptorSetUrl })),
+    ...some(decodeText(params.get('descriptors')), (descriptorSetUrl) => ({ descriptorSetUrl })),
   }
-}
+})

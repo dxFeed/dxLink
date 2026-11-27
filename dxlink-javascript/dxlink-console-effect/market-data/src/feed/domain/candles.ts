@@ -1,7 +1,7 @@
 import { Schema } from 'effect'
 
-import { DXLinkFeed, FeedContract, FeedDataFormat } from '@dxfeed/dxlink-api'
-import type { DXLinkClient, DXLinkLogLevel, FeedEventData } from '@dxfeed/dxlink-api'
+import { type DXLinkFeed, type FeedContract, FeedDataFormat } from '@dxfeed/dxlink-api'
+import type { FeedEventData } from '@dxfeed/dxlink-api'
 
 import { SortedList } from './sortedList'
 
@@ -52,17 +52,13 @@ const parseEventFlags = (event: DXLinkCandleEvent) => ({
   snapshotSnip: (event.eventFlags & EVENT_FLAGS.SNAPSHOT_SNIP) > 0,
 })
 
-export type DXLinkCandlesOptions = Readonly<{
-  logLevel?: DXLinkLogLevel
-  /** Feed qualification, forwarded to the underlying HISTORY feed. */
-  feed?: string
-  /** Feed space, forwarded to the underlying HISTORY feed. */
-  space?: string
-}>
-
 /**
  * Candle aggregator over a HISTORY feed: configures the feed for COMPACT Candle events,
  * tracks snapshot and transaction flags, and maintains an index-sorted candle list.
+ *
+ * It takes over the feed it is given, and closing it closes the feed. The constructor
+ * configures the feed and listens to it, either of which can throw; the caller, who opened
+ * the feed, closes it then.
  *
  * Listeners receive the complete committed series once per feed batch that changes it.
  */
@@ -78,42 +74,33 @@ export class DXLinkCandles {
 
   private readonly listeners = new Set<CandleListener>()
 
-  constructor(client: DXLinkClient, options: DXLinkCandlesOptions = {}) {
-    this.feed = new DXLinkFeed(client, FeedContract.HISTORY, options)
+  constructor(feed: DXLinkFeed<FeedContract.HISTORY>) {
+    this.feed = feed
+    this.feed.configure({
+      acceptDataFormat: FeedDataFormat.COMPACT,
+      acceptEventFields: {
+        Candle: [
+          'eventType',
+          'eventSymbol',
+          'eventFlags',
+          'index',
+          'time',
+          'open',
+          'high',
+          'low',
+          'close',
+          'volume',
+        ],
+      },
+    })
 
-    // NOTE: the feed holds a protocol channel from the moment it is constructed, so a
-    // constructor that cannot finish closes it rather than leaving it to its caller, who
-    // never receives the instance.
-    try {
-      this.feed.configure({
-        acceptDataFormat: FeedDataFormat.COMPACT,
-        acceptEventFields: {
-          Candle: [
-            'eventType',
-            'eventSymbol',
-            'eventFlags',
-            'index',
-            'time',
-            'open',
-            'high',
-            'low',
-            'close',
-            'volume',
-          ],
-        },
-      })
-
-      this.feed.addEventListener((events) => {
-        const committed = events.filter(isCandleEvent).map(this.processEvent)
-        if (committed.includes(true)) {
-          const candles = this.events.toArray().slice()
-          this.listeners.forEach((listener) => listener(candles))
-        }
-      })
-    } catch (error) {
-      this.feed.close()
-      throw error
-    }
+    this.feed.addEventListener((events) => {
+      const committed = events.filter(isCandleEvent).map(this.processEvent)
+      if (committed.includes(true)) {
+        const candles = this.events.toArray().slice()
+        this.listeners.forEach((listener) => listener(candles))
+      }
+    })
   }
 
   getChannel = () => this.feed.getChannel()

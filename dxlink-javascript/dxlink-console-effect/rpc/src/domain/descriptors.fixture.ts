@@ -1,9 +1,13 @@
-import { create, toBinary, toJsonString } from '@bufbuild/protobuf'
+import { Effect } from 'effect'
+
+import { type FileRegistry, create, toBinary, toJsonString } from '@bufbuild/protobuf'
 import {
   FieldDescriptorProto_Label,
   FieldDescriptorProto_Type,
   FileDescriptorSetSchema,
 } from '@bufbuild/protobuf/wkt'
+
+import { decodeRegistry } from './descriptors'
 
 const field = (
   name: string,
@@ -98,3 +102,7 @@ export const binaryDescriptorSet = (): Uint8Array<ArrayBuffer> =>
 
 export const jsonDescriptorSet = (): Uint8Array<ArrayBuffer> =>
   new Uint8Array(new TextEncoder().encode(toJsonString(FileDescriptorSetSchema, descriptorSet)))
+
+/** The registry of a descriptor set the test knows to be valid, built synchronously. */
+export const registryOf = (bytes: Uint8Array = binaryDescriptorSet()): FileRegistry =>
+  Effect.runSync(decodeRegistry(bytes))

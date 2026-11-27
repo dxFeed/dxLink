@@ -1,3 +1,4 @@
+import { Component } from '@effect/ui'
 import { Story } from '@effect/ui/testing'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
@@ -38,7 +39,7 @@ describe('theme', () => {
       const s = yield* Story.make(App, props)
       s.send(AppMessage.SelectedThemeMode({ mode: 'Dark' })).expectExact(SaveThemeMode)
       assert.deepStrictEqual(s.pending[0]?.command.args, { mode: 'Dark' })
-      s.resolve(SaveThemeMode, undefined)
+      s.resolve(SaveThemeMode, Component.noop)
 
       assert.strictEqual(s.model.themeMode, 'Dark')
     })

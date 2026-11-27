@@ -1,4 +1,4 @@
-import { Clock, Effect, Schema } from 'effect'
+import { Clock, Effect, Option, Schema } from 'effect'
 
 import {
   ChannelCard,
@@ -47,7 +47,8 @@ export type MessageEntry = typeof MessageEntry.Type
 export const MAX_MESSAGES = 200
 
 export const RpcChannelModel = Schema.Struct({
-  config: Config,
+  /** What the channel was opened with; `None` when the card's config could not be read. */
+  maybeConfig: Schema.Option(Config),
   callState: CallState,
   /** Requests sent, newest first. More than one only for a bidirectional method. */
   requests: Schema.Array(MessageEntry),
@@ -62,20 +63,30 @@ export const RpcChannelModel = Schema.Struct({
 })
 export type RpcChannelModel = typeof RpcChannelModel.Type
 
-/** A channel whose call is opening, its send box on the shape of the method's request. */
-export const openingModel = (config: Config): RpcChannelModel => ({
-  config,
+/**
+ * A channel whose call is opening, its send box on the shape of the method's request. A
+ * config that could not be read opens nothing: the live side reports that as a failed open.
+ */
+export const openingModel = (maybeConfig: Option.Option<Config>): RpcChannelModel => ({
+  maybeConfig,
   callState: 'Opening',
   requests: [],
   responses: [],
   nextEntryId: 1,
   errorLog: emptyErrorLog(),
-  sendJson: config.requestTemplate,
+  sendJson: Option.match(maybeConfig, {
+    onNone: () => '',
+    onSome: (config) => config.requestTemplate,
+  }),
   sendValidation: Validation.Pending(),
   card: openChannelCard(),
 })
 
 export const isClosed = (model: RpcChannelModel): boolean => model.callState === 'Closed'
+
+/** The method keeps taking requests after the channel is open. */
+export const isBidirectional = (model: RpcChannelModel): boolean =>
+  Option.exists(model.maybeConfig, (config) => config.isBidirectional)
 
 /** The call is opening or open, so it needs its live side. */
 export const needsConnection = (model: RpcChannelModel): boolean =>

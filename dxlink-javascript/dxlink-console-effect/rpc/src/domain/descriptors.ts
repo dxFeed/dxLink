@@ -1,5 +1,5 @@
-import { Array, Data, Effect, Option, Order, Predicate, pipe } from 'effect'
-import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
+import { Array, Effect, Option, Order, Schema, pipe } from 'effect'
+import { HttpClient, HttpClientRequest } from 'effect/http'
 
 import {
   type DescField,
@@ -63,17 +63,24 @@ export const methodModel = (method: DescMethod): MethodModel => METHOD_MODELS[me
 
 export const isMethodSupported = (method: DescMethod): boolean => methodModel(method).isSupported
 
-const isJsonValue = (value: unknown): value is JsonValue =>
-  value === null ||
-  Predicate.isString(value) ||
-  Predicate.isNumber(value) ||
-  Predicate.isBoolean(value) ||
-  (Array.isArray(value)
-    ? Array.every(value, isJsonValue)
-    : Predicate.isObject(value) && Array.every(Object.values(value), isJsonValue))
-
 export const describeFailure = (error: unknown): string =>
   error instanceof Error ? error.message : globalThis.String(error)
+
+/** A descriptor set that could not be loaded; `message` says why, in words for the user. */
+export class DescriptorSetError extends Schema.TaggedError<DescriptorSetError>()(
+  'DescriptorSetError',
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) }
+) {}
+
+/** A request that does not fit its method's input message; `message` says why. */
+export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()('InvalidRequest', {
+  message: Schema.String,
+}) {}
+
+const decodeJsonText = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.MutableJson))
+
+const toDescriptorSetError = (cause: unknown): DescriptorSetError =>
+  new DescriptorSetError({ message: describeFailure(cause), cause })
 
 const FIRST_PRINTABLE_BYTE = 0x21
 const OPENING_BRACE = 0x7b
@@ -86,20 +93,28 @@ const OPENING_BRACE = 0x7b
  * `{` opens protobuf-JSON, while a binary descriptor set starts with a field tag (0x0a for
  * `file`), so the first non-whitespace byte separates them without guessing.
  */
-const decodeDescriptorSet = (bytes: Uint8Array): FileDescriptorSet => {
+const decodeDescriptorSet = Effect.fnUntraced(function* (
+  bytes: Uint8Array
+): Effect.fn.Return<FileDescriptorSet, DescriptorSetError> {
   const firstByte = bytes.find((byte) => byte >= FIRST_PRINTABLE_BYTE)
 
   if (firstByte === OPENING_BRACE) {
-    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes))
-    if (!isJsonValue(parsed)) {
-      throw new Error('The descriptor set is not a JSON value')
-    }
+    const json = yield* Effect.mapError(
+      decodeJsonText(new TextDecoder().decode(bytes)),
+      toDescriptorSetError
+    )
 
-    return fromJson(FileDescriptorSetSchema, parsed)
+    return yield* Effect.try({
+      try: () => fromJson(FileDescriptorSetSchema, json),
+      catch: toDescriptorSetError,
+    })
   }
 
-  return fromBinary(FileDescriptorSetSchema, bytes)
-}
+  return yield* Effect.try({
+    try: () => fromBinary(FileDescriptorSetSchema, bytes),
+    catch: toDescriptorSetError,
+  })
+})
 
 /**
  * Fill in the JSON name of every field whose descriptor omits it.
@@ -131,24 +146,17 @@ const deduceMissingJsonNames = (registry: FileRegistry): FileRegistry => {
   return registry
 }
 
-/** Build a registry from the bytes of a `FileDescriptorSet`. Throws on bytes that are not one. */
-export const parseDescriptorSet = (bytes: Uint8Array): FileRegistry =>
-  deduceMissingJsonNames(createFileRegistry(decodeDescriptorSet(bytes)))
-
-/** A descriptor set that could not be loaded; `message` says why, in words for the user. */
-export class DescriptorSetError extends Data.TaggedError('DescriptorSetError')<{
-  message: string
-  cause?: unknown
-}> {}
-
-/** {@link parseDescriptorSet} with the failure in the error channel. */
-export const decodeRegistry = (
+/** Build a registry from the bytes of a `FileDescriptorSet`. */
+export const decodeRegistry = Effect.fnUntraced(function* (
   bytes: Uint8Array
-): Effect.Effect<FileRegistry, DescriptorSetError> =>
-  Effect.try({
-    try: () => parseDescriptorSet(bytes),
-    catch: (cause) => new DescriptorSetError({ message: describeFailure(cause), cause }),
+): Effect.fn.Return<FileRegistry, DescriptorSetError> {
+  const descriptorSet = yield* decodeDescriptorSet(bytes)
+
+  return yield* Effect.try({
+    try: () => deduceMissingJsonNames(createFileRegistry(descriptorSet)),
+    catch: toDescriptorSetError,
   })
+})
 
 /**
  * Media types that ask a schema endpoint for the binary representation.
@@ -167,36 +175,32 @@ const BINARY_ACCEPT = 'application/protobuf, application/x-protobuf, application
  * failure names the likely cause. Asking for a media type makes the request preflighted, so
  * an endpoint on another origin has to allow the `Accept` header as well as the origin itself.
  */
-export const fetchDescriptorSet = (url: string): Effect.Effect<FileRegistry, DescriptorSetError> =>
-  Effect.gen(function* () {
-    const client = yield* HttpClient.HttpClient
-    const response = yield* client
-      .execute(
-        HttpClientRequest.get(url).pipe(HttpClientRequest.setHeader('Accept', BINARY_ACCEPT))
+export const fetchDescriptorSet = Effect.fn('fetchDescriptorSet')(function* (
+  url: string
+): Effect.fn.Return<FileRegistry, DescriptorSetError, HttpClient.HttpClient> {
+  const client = yield* HttpClient.HttpClient
+  const response = yield* client
+    .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeader('Accept', BINARY_ACCEPT)))
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new DescriptorSetError({
+            message:
+              'the endpoint must be reachable, and one on another origin must allow cross-origin ' +
+              'requests including the Accept header',
+            cause,
+          })
       )
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new DescriptorSetError({
-              message:
-                'the endpoint must be reachable, and one on another origin must allow cross-origin ' +
-                'requests including the Accept header',
-              cause,
-            })
-        )
-      )
-
-    if (response.status < 200 || response.status >= 300) {
-      return yield* new DescriptorSetError({ message: `HTTP ${response.status}` })
-    }
-
-    const buffer = yield* Effect.mapError(
-      response.arrayBuffer,
-      (cause) => new DescriptorSetError({ message: describeFailure(cause), cause })
     )
 
-    return yield* decodeRegistry(new Uint8Array(buffer))
-  }).pipe(Effect.provide(FetchHttpClient.layer))
+  if (response.status < 200 || response.status >= 300) {
+    return yield* new DescriptorSetError({ message: `HTTP ${response.status}` })
+  }
+
+  const buffer = yield* Effect.mapError(response.arrayBuffer, toDescriptorSetError)
+
+  return yield* decodeRegistry(new Uint8Array(buffer))
+})
 
 /** Every service in a registry, ordered by fully qualified name. */
 export const listServices = (registry: FileRegistry): ReadonlyArray<DescService> =>
@@ -255,29 +259,38 @@ const fieldTemplate = (field: DescField): JsonValue => {
 export const createRequestTemplate = (message: DescMessage): Record<string, JsonValue> =>
   Object.fromEntries(Array.map(message.fields, (field) => [field.jsonName, fieldTemplate(field)]))
 
-export type ParsedRequest = Readonly<{ message: Message }> | Readonly<{ error: string }>
-
 /**
  * Parse a request message from the protobuf-JSON in the editor.
  *
  * `fromJson` is the validation: it rejects unknown fields and wrong types, which is exactly
  * what a request form needs to report before a channel is opened.
  */
-export const parseRequest = (message: DescMessage, json: string): ParsedRequest => {
-  try {
-    const parsed: unknown = JSON.parse(json)
-    if (!isJsonValue(parsed)) {
-      return { error: 'Invalid JSON: not a JSON value' }
-    }
-    try {
-      return { message: fromJson(message, parsed) }
-    } catch (error) {
-      return { error: describeFailure(error) }
-    }
-  } catch (error) {
-    return { error: `Invalid JSON: ${describeFailure(error)}` }
-  }
-}
+export const parseRequest = Effect.fnUntraced(function* (
+  message: DescMessage,
+  json: string
+): Effect.fn.Return<Message, InvalidRequest> {
+  const value = yield* Effect.mapError(
+    decodeJsonText(json),
+    (error) => new InvalidRequest({ message: `Invalid JSON: ${error.message}` })
+  )
+
+  return yield* Effect.try({
+    try: () => fromJson(message, value),
+    catch: (cause) => new InvalidRequest({ message: describeFailure(cause) }),
+  })
+})
+
+/** What is wrong with a request, or `None` when it fits its method's input message. */
+export const requestError = (
+  message: DescMessage,
+  json: string
+): Effect.Effect<Option.Option<string>> =>
+  parseRequest(message, json).pipe(
+    Effect.match({
+      onSuccess: () => Option.none(),
+      onFailure: (error) => Option.some(error.message),
+    })
+  )
 
 /** Canonical protobuf-JSON of a message — what the binding puts on the wire. */
 export const formatMessage = (schema: DescMessage, message: Message): JsonValue =>

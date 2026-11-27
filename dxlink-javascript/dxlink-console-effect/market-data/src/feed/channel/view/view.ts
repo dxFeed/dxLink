@@ -3,6 +3,7 @@ import type { Html } from '@effect/ui/html'
 import { Kit } from '@dxfeed/dxlink-console-effect-core'
 
 import { ICON_FEED } from '../../viewKit'
+import { FeedChannelDef } from '../definition'
 import { FeedChannelMessage } from '../message'
 import { type FeedChannelModel, Lifecycle, View } from '../model'
 import { summarize } from '../summary'
@@ -40,9 +41,9 @@ const FeedChannelBody = (h: H, model: FeedChannelModel) =>
   })
 
 /** A FEED channel's whole card: the header the console's cards share, then the FEED body. */
-export const FeedChannelView = (h: H, model: FeedChannelModel) =>
+export const FeedChannelView = FeedChannelDef.view((h, model) =>
   Kit.ChannelCard(h, {
-    channelId: model.channelId,
+    channelId: h.props.channelId,
     label: 'Feed',
     iconPath: ICON_FEED,
     card: model.card,
@@ -54,3 +55,4 @@ export const FeedChannelView = (h: H, model: FeedChannelModel) =>
     onRequestedCloseErrors: FeedChannelMessage.RequestedCloseCardErrors(),
     children: [FeedChannelBody(h, model)],
   })
+)

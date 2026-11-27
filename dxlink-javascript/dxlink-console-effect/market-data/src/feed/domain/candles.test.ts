@@ -1,6 +1,11 @@
 import { expect, test, vi } from 'vitest'
 
-import { DXLinkWebSocketClient, type FeedEventData } from '@dxfeed/dxlink-api'
+import {
+  DXLinkFeed,
+  DXLinkWebSocketClient,
+  FeedContract,
+  type FeedEventData,
+} from '@dxfeed/dxlink-api'
 
 import { DXLinkCandles, EVENT_FLAGS } from './candles'
 
@@ -19,7 +24,9 @@ vi.mock('@dxfeed/dxlink-api', async (importOriginal) => ({
 }))
 
 test('committed series survive later removals, empty snapshots and subscription changes', () => {
-  const candles = new DXLinkCandles(new DXLinkWebSocketClient())
+  const candles = new DXLinkCandles(
+    new DXLinkFeed(new DXLinkWebSocketClient(), FeedContract.HISTORY)
+  )
   const publish = vi.fn()
   candles.addListener(publish)
   candles.setSubscription({ symbol: 'A', fromTime: 0 })

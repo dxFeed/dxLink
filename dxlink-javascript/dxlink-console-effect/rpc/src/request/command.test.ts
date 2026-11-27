@@ -4,52 +4,45 @@ import { Effect, Layer, Option } from 'effect'
 
 import { binaryDescriptorSet } from '../domain/descriptors.fixture'
 import { REGISTRY_NOT_RETAINED, RpcRegistry, makeRegistryStore } from '../service'
-import { loadRegistry, run } from '../testing.fixture'
+import { loadRegistry, rpcTestLayer } from '../testing.fixture'
 import { DESCRIPTOR_FILE_TYPES, LoadDescriptorFile, validateRequest } from './command'
 import { RpcRequestMessage } from './message'
 
 describe('validateRequest', () => {
-  it('gives a verdict against the registry the request names', async () => {
-    const verdicts = await run(
-      Effect.gen(function* () {
-        const registryId = yield* loadRegistry
-        const checked = { registryId, serviceName: 'demo.v1.OrderService', methodName: 'issue' }
+  it.effect('gives a verdict against the registry the request names', () =>
+    Effect.gen(function* () {
+      const registryId = yield* loadRegistry
+      const checked = { registryId, serviceName: 'demo.v1.OrderService', methodName: 'issue' }
 
-        return [
-          yield* Effect.orDie(validateRequest({ ...checked, json: '{"symbol":"AAPL"}' })),
-          yield* Effect.orDie(validateRequest({ ...checked, json: '{"smybol":"AAPL"}' })),
-        ]
-      })
-    )
+      const valid = yield* validateRequest({ ...checked, json: '{"symbol":"AAPL"}' })
+      const invalid = yield* validateRequest({ ...checked, json: '{"smybol":"AAPL"}' })
 
-    assert.deepStrictEqual(verdicts[0], Option.none())
-    assert.isTrue(verdicts[1] !== undefined && Option.isSome(verdicts[1]))
-  })
+      assert.deepStrictEqual(valid, Option.none())
+      assert.isTrue(Option.isSome(invalid))
+    }).pipe(Effect.provide(rpcTestLayer))
+  )
 
-  it('fails when the registry the request names is not retained', async () => {
-    const reason = await run(
-      Effect.gen(function* () {
-        yield* loadRegistry
+  it.effect('fails when the registry the request names is not retained', () =>
+    Effect.gen(function* () {
+      yield* loadRegistry
 
-        return yield* Effect.match(
-          validateRequest({
-            registryId: 42,
-            serviceName: 'demo.v1.OrderService',
-            methodName: 'issue',
-            json: '{}',
-          }),
-          { onFailure: (failure) => failure, onSuccess: () => 'checked' }
-        )
-      })
-    )
+      const reason = yield* Effect.flip(
+        validateRequest({
+          registryId: 42,
+          serviceName: 'demo.v1.OrderService',
+          methodName: 'issue',
+          json: '{}',
+        })
+      )
 
-    assert.strictEqual(reason, REGISTRY_NOT_RETAINED)
-  })
+      assert.strictEqual(reason, REGISTRY_NOT_RETAINED)
+    }).pipe(Effect.provide(rpcTestLayer))
+  )
 })
 
 describe('LoadDescriptorFile', () => {
   /** Run the Command with the user picking these files, or dismissing the picker with none. */
-  const loadPicking = (files: ReadonlyArray<File>) => {
+  const loadPicking = Effect.fnUntraced(function* (files: ReadonlyArray<File>) {
     const asked: Array<HtmlFiles.PickOptions> = []
     const store = makeRegistryStore()
     const picker: HtmlFiles.Files = {
@@ -61,45 +54,46 @@ describe('LoadDescriptorFile', () => {
         }),
     }
 
-    return Effect.runPromise(
-      LoadDescriptorFile.make().effect.pipe(
-        Effect.provideService(HtmlFiles.Files, picker),
-        Effect.provide(LoadDescriptorFile.layer.pipe(Layer.provide(RpcRegistry.layerOf(store))))
-      )
-    ).then(async (message) => ({
-      message,
-      asked,
-      retained: await Effect.runPromise(store.get(1)),
-    }))
-  }
-
-  it('retains the registry of the file picked and names the file', async () => {
-    const { message, asked, retained } = await loadPicking([
-      new File([binaryDescriptorSet()], 'set.binpb'),
-    ])
-
-    assert.deepStrictEqual(asked, [{ accept: DESCRIPTOR_FILE_TYPES }])
-    assert.isTrue(message._tag === 'SucceededLoadDescriptors')
-    assert.isTrue(
-      message._tag === 'SucceededLoadDescriptors' &&
-        message.registryId === 1 &&
-        message.source === 'set.binpb' &&
-        message.services.length === 2
+    const message = yield* LoadDescriptorFile.make().effect.pipe(
+      Effect.provideService(HtmlFiles.Files, picker),
+      Effect.provide(LoadDescriptorFile.layer.pipe(Layer.provide(RpcRegistry.layerOf(store))))
     )
-    assert.isTrue(Option.isSome(retained))
+
+    return { message, asked, retained: yield* store.get(1) }
   })
 
-  it('a dismissed picker is a cancelled load', async () => {
-    const { message, retained } = await loadPicking([])
+  it.effect('retains the registry of the file picked and names the file', () =>
+    Effect.gen(function* () {
+      const { message, asked, retained } = yield* loadPicking([
+        new File([binaryDescriptorSet()], 'set.binpb'),
+      ])
 
-    assert.deepStrictEqual(message, RpcRequestMessage.CancelledLoadDescriptorFile())
-    assert.deepStrictEqual(retained, Option.none())
-  })
+      assert.deepStrictEqual(asked, [{ accept: DESCRIPTOR_FILE_TYPES }])
+      assert.isTrue(
+        message._tag === 'SucceededLoadDescriptors' &&
+          message.registryId === 1 &&
+          message.source === 'set.binpb' &&
+          message.services.length === 2
+      )
+      assert.isTrue(Option.isSome(retained))
+    })
+  )
 
-  it('a file that is not a descriptor set fails the load and names the file', async () => {
-    const { message, retained } = await loadPicking([new File(['{"file":'], 'broken.json')])
+  it.effect('a dismissed picker is a cancelled load', () =>
+    Effect.gen(function* () {
+      const { message, retained } = yield* loadPicking([])
 
-    assert.isTrue(message._tag === 'FailedLoadDescriptors' && message.source === 'broken.json')
-    assert.deepStrictEqual(retained, Option.none())
-  })
+      assert.deepStrictEqual(message, RpcRequestMessage.CancelledLoadDescriptorFile())
+      assert.deepStrictEqual(retained, Option.none())
+    })
+  )
+
+  it.effect('a file that is not a descriptor set fails the load and names the file', () =>
+    Effect.gen(function* () {
+      const { message, retained } = yield* loadPicking([new File(['{"file":'], 'broken.json')])
+
+      assert.isTrue(message._tag === 'FailedLoadDescriptors' && message.source === 'broken.json')
+      assert.deepStrictEqual(retained, Option.none())
+    })
+  )
 })

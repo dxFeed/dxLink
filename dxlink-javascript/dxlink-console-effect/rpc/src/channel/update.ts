@@ -108,12 +108,14 @@ const statusOf = (model: RpcChannelModel): ChannelStatus =>
  * the parameters are the ones the transport opens it with.
  */
 export const summarize = (model: RpcChannelModel): ChannelSummary => ({
-  subtitle: `${model.config.serviceName} · ${model.config.methodName}`,
+  ...Option.match(model.maybeConfig, {
+    onNone: () => ({ subtitle: '—', parameters: {} }),
+    onSome: ({ serviceName, methodName }) => ({
+      subtitle: `${serviceName} · ${methodName}`,
+      parameters: { service: serviceName, methodName },
+    }),
+  }),
   maybeStatus: Option.some(statusOf(model)),
   maybeChannelId: Option.none(),
-  parameters: {
-    service: model.config.serviceName,
-    methodName: model.config.methodName,
-  },
   errors: model.errorLog.errors,
 })

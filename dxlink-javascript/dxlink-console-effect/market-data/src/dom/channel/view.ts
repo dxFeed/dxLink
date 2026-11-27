@@ -224,6 +224,6 @@ export const DomChannelBody = (h: H, model: DomChannelModel) =>
     Closed: ({ maybeSnapshot }) =>
       h.div.children(
         Kit.Notice(h, 'The channel is closed.', 'Neutral'),
-        Option.isSome(maybeSnapshot) ? OrderBook(h, maybeSnapshot) : null
+        Option.isSome(maybeSnapshot) && OrderBook(h, maybeSnapshot)
       ),
   })

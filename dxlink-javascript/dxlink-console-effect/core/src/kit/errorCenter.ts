@@ -30,7 +30,7 @@ export type ErrorCenterOptions<M> = Readonly<{
   size: ButtonSize
 }>
 
-const errorItem = <M>(h: Html.H<M>, error: TimestampedError) =>
+const ErrorItem = <M>(h: Html.H<M>, error: TimestampedError) =>
   h.li
     .key(globalThis.String(error.id))
     .class('flex gap-3 px-4 py-2.5')
@@ -111,14 +111,13 @@ export const ErrorCenter = <M>(h: Html.H<M>, options: ErrorCenterOptions<M>) =>
                       .class(
                         `max-h-80 divide-y overflow-y-auto border-t ${DIVIDER_CLASS} divide-zinc-200 dark:divide-zinc-800`
                       )
-                      .children(Array.map(errors, (error) => errorItem(h, error))),
-                    errors.length >= MAX_ERRORS
-                      ? h.p
-                          .class(`border-t p-3 text-xs ${DIVIDER_CLASS} ${MUTED_TEXT_CLASS}`)
-                          .children(
-                            `Showing the most recent ${MAX_ERRORS}; older errors were dropped.`
-                          )
-                      : null
+                      .children(Array.map(errors, (error) => ErrorItem(h, error))),
+                    errors.length >= MAX_ERRORS &&
+                      h.p
+                        .class(`border-t p-3 text-xs ${DIVIDER_CLASS} ${MUTED_TEXT_CLASS}`)
+                        .children(
+                          `Showing the most recent ${MAX_ERRORS}; older errors were dropped.`
+                        )
                   )
               )
             )

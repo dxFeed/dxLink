@@ -1,7 +1,7 @@
 import type { View } from '@effect/ui'
 import type { Html } from '@effect/ui/html'
 import { Combobox, Select } from '@effect/ui-kit'
-import { Array, Option, String } from 'effect'
+import { Array, Option, Predicate, String } from 'effect'
 
 import {
   FIELD_CLASS,
@@ -38,7 +38,7 @@ const fieldDataAttributes = (disabled: boolean, invalid: boolean) => ({
   'aria-invalid': invalid ? 'true' : undefined,
 })
 
-const helperLine = <M>(h: Html.H<M>, id: string, text: string, invalid: boolean) =>
+const HelperLine = <M>(h: Html.H<M>, id: string, text: string, invalid: boolean) =>
   h.p
     .id(id)
     .class(invalid ? INVALID_HELPER_CLASS : HELPER_CLASS)
@@ -74,7 +74,7 @@ export const TextField = <M>(h: Html.H<M>, options: TextFieldOptions<M>) => {
       ...fieldDataAttributes(disabled, invalid),
     })
     .disabled(disabled)
-    .class(options.monospace === true ? `${FIELD_CLASS} font-mono` : FIELD_CLASS)
+    .class(FIELD_CLASS, options.monospace === true && 'font-mono')
     .value(options.value)
   const onInput = options.onInput
 
@@ -83,7 +83,7 @@ export const TextField = <M>(h: Html.H<M>, options: TextFieldOptions<M>) => {
     .children(
       h.label.attr('for', options.id).class(LABEL_CLASS).children(options.label),
       onInput === undefined ? input : input.on('input', ({ value }) => onInput(value)),
-      options.helperText === undefined ? null : helperLine(h, helperId, options.helperText, invalid)
+      options.helperText !== undefined && HelperLine(h, helperId, options.helperText, invalid)
     )
 }
 
@@ -125,7 +125,7 @@ export const TextArea = <M>(
     .children(
       h.label.attr('for', options.id).class(LABEL_CLASS).children(options.label),
       onInput === undefined ? textarea : textarea.on('input', ({ value }) => onInput(value)),
-      options.helperText === undefined ? null : helperLine(h, helperId, options.helperText, invalid)
+      options.helperText !== undefined && HelperLine(h, helperId, options.helperText, invalid)
     )
 }
 
@@ -215,7 +215,7 @@ export const Accordion = <M, C extends View.Children<M>>(
 }
 
 /** One option of a floating list: a check mark that shows only on the selected one, and its label. */
-const floatingOptionContent = <M>(h: Html.H<M>, label: string) =>
+const FloatingOptionContent = <M>(h: Html.H<M>, label: string) =>
   h.span
     .class('flex min-w-0 items-center gap-2')
     .children(
@@ -283,7 +283,7 @@ export const ListboxField = <M, Value extends string>(
       RequestedOpen: () => config.onRequestedOpen,
       RequestedClose: () => config.onRequestedClose,
       Picked: ({ value }) =>
-        typeof value === 'string'
+        Predicate.isString(value)
           ? Option.match(findOption(value), {
               onNone: () => undefined,
               onSome: (option) => config.onPicked(option.value),
@@ -329,12 +329,12 @@ export const ListboxField = <M, Value extends string>(
                     element: h.div.class(FLOATING_OPTION_CLASS),
                     value: option.value,
                   })
-                  .children(floatingOptionContent(h, option.label))
+                  .children(FloatingOptionContent(h, option.label))
               )
             )
           )
         ),
-        config.helperText === undefined ? null : helperLine(h, helperId, config.helperText, false)
+        config.helperText !== undefined && HelperLine(h, helperId, config.helperText, false)
       ),
   })
 }
@@ -422,7 +422,7 @@ export const ComboboxField = <M, C extends View.Children<M> = []>(
     onEmit: {
       RequestedOpen: () => config.onRequestedOpen,
       RequestedClose: () => config.onRequestedClose,
-      Picked: ({ value }) => (typeof value === 'string' ? config.onInput(value) : undefined),
+      Picked: ({ value }) => (Predicate.isString(value) ? config.onInput(value) : undefined),
       RequestedInputValue: ({ inputValue }) => config.onInput(inputValue),
       Highlighted: () => undefined,
       Settled: () => undefined,
@@ -439,21 +439,18 @@ export const ComboboxField = <M, C extends View.Children<M> = []>(
                 'aria-describedby': config.helper === undefined ? undefined : helperId,
                 ...fieldDataAttributes(disabled, invalid),
               })
-              .class(
-                config.monospace === true ? `pr-9 font-mono ${FIELD_CLASS}` : `pr-9 ${FIELD_CLASS}`
-              )
+              .class('pr-9', FIELD_CLASS, config.monospace === true && 'font-mono')
           ),
-          Array.isReadonlyArrayNonEmpty(config.suggestions)
-            ? combobox
-                .trigger(
-                  h.button
-                    .attr('aria-label', `${config.label} suggestions`)
-                    .class(
-                      'absolute inset-y-0 right-0 flex cursor-pointer items-center px-2.5 text-zinc-500 hover:text-zinc-900 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 dark:hover:text-zinc-100'
-                    )
-                )
-                .children(Icon(h, ICON_CHEVRON_DOWN))
-            : null
+          Array.isReadonlyArrayNonEmpty(config.suggestions) &&
+            combobox
+              .trigger(
+                h.button
+                  .attr('aria-label', `${config.label} suggestions`)
+                  .class(
+                    'absolute inset-y-0 right-0 flex cursor-pointer items-center px-2.5 text-zinc-500 hover:text-zinc-900 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 dark:hover:text-zinc-100'
+                  )
+              )
+              .children(Icon(h, ICON_CHEVRON_DOWN))
         ),
         combobox
           .positioner(h.div.class(POPOVER_RESET_CLASS))
@@ -467,14 +464,12 @@ export const ComboboxField = <M, C extends View.Children<M> = []>(
                     Array.map(combobox.items, (item) =>
                       combobox
                         .item({ element: h.div.class(FLOATING_OPTION_CLASS), value: item.value })
-                        .children(floatingOptionContent(h, item.label))
+                        .children(FloatingOptionContent(h, item.label))
                     )
                   )
               )
           ),
-        config.helper === undefined
-          ? null
-          : h.p.id(helperId).class(HELPER_CLASS).children(config.helper)
+        config.helper !== undefined && h.p.id(helperId).class(HELPER_CLASS).children(config.helper)
       ),
   })
 }

@@ -17,24 +17,22 @@ const CALL_NOT_OPEN = 'The call is no longer open.'
  * then nothing to check against. Either result carries the text it is about, so one about
  * text that has since changed is recognisable. A newer check replaces one still running.
  */
-export const validateSendRequest = (
+export const validateSendRequest = Effect.fnUntraced(function* (
   handles: Readonly<{ get: (channelId: string) => Effect.Effect<Option.Option<CallHandle>> }>,
   { channelId, json }: Readonly<{ channelId: string; json: string }>
-): Effect.Effect<RpcChannelMessage> =>
-  Effect.gen(function* () {
-    const maybeHandle = yield* handles.get(channelId)
-    if (Option.isNone(maybeHandle)) {
-      const error = yield* reportError(unknownFailure(CALL_NOT_OPEN))
+): Effect.fn.Return<RpcChannelMessage> {
+  const maybeHandle = yield* handles.get(channelId)
+  if (Option.isNone(maybeHandle)) {
+    const error = yield* reportError(unknownFailure(CALL_NOT_OPEN))
 
-      return RpcChannelMessage.FailedValidateSendRequest({ json, error })
-    }
-    const parsed = Descriptors.parseRequest(maybeHandle.value.method.input, json)
+    return RpcChannelMessage.FailedValidateSendRequest({ json, error })
+  }
 
-    return RpcChannelMessage.SucceededValidateSendRequest({
-      json,
-      maybeError: 'error' in parsed ? Option.some(parsed.error) : Option.none(),
-    })
+  return RpcChannelMessage.SucceededValidateSendRequest({
+    json,
+    maybeError: yield* Descriptors.requestError(maybeHandle.value.method.input, json),
   })
+})
 
 export class ValidateSendRequest extends Command.Service<ValidateSendRequest>()(
   'rpc/ValidateSendRequest',
@@ -56,39 +54,34 @@ export class SendRequest extends Command.Service<SendRequest>()('rpc/SendRequest
   mode: 'queue',
 }) {
   static readonly layer = this.toLayer(
-    RpcHandles.useSync(
-      (handles) =>
-        ({ channelId, json }) =>
-          Effect.gen(function* () {
-            const maybeHandle = yield* handles.get(channelId)
-            const maybeSend = Option.flatMap(maybeHandle, ({ maybeSend }) => maybeSend)
-            if (Option.isNone(maybeHandle) || Option.isNone(maybeSend)) {
-              return yield* Effect.fail(unknownFailure(CALL_NOT_OPEN))
-            }
-            const { method } = maybeHandle.value
-            const send = maybeSend.value
+    RpcHandles.useSync((handles) =>
+      Effect.fn('SendRequest')(
+        function* ({ channelId, json }: Readonly<{ channelId: string; json: string }>) {
+          const maybeHandle = yield* handles.get(channelId)
+          const maybeSend = Option.flatMap(maybeHandle, ({ maybeSend }) => maybeSend)
+          if (Option.isNone(maybeHandle) || Option.isNone(maybeSend)) {
+            return yield* unknownFailure(CALL_NOT_OPEN)
+          }
+          const { method } = maybeHandle.value
 
-            const parsed = Descriptors.parseRequest(method.input, json)
-            if ('error' in parsed) {
-              return yield* Effect.fail(unknownFailure(parsed.error))
-            }
-            const sentJson = yield* Effect.try({
-              try: () => {
-                send(parsed.message)
-
-                return formatWireJson(method, parsed.message)
-              },
-              catch: describeCallFailure,
-            })
-
-            return RpcChannelMessage.SucceededSendRequest({ sent: yield* stampJson(sentJson) })
-          }).pipe(
-            Effect.catch((failure) =>
-              Effect.map(reportError(failure), (error) =>
-                RpcChannelMessage.FailedSendRequest({ error })
-              )
-            )
+          const request = yield* Effect.mapError(
+            Descriptors.parseRequest(method.input, json),
+            (error) => unknownFailure(error.message)
           )
+          yield* maybeSend.value(request)
+          const sentJson = yield* Effect.try({
+            try: () => formatWireJson(method, request),
+            catch: describeCallFailure,
+          })
+
+          return RpcChannelMessage.SucceededSendRequest({ sent: yield* stampJson(sentJson) })
+        },
+        Effect.catch((failure) =>
+          Effect.map(reportError(failure), (error) =>
+            RpcChannelMessage.FailedSendRequest({ error })
+          )
+        )
+      )
     )
   )
 }

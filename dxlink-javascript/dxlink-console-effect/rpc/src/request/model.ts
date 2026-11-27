@@ -1,5 +1,5 @@
 import { UiSchema } from '@effect/ui'
-import { Array, Option, Predicate, Schema, pipe } from 'effect'
+import { Array, Option, Schema, pipe } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 
 import { makeChannelConfig } from '@dxfeed/dxlink-console-effect-core'
@@ -46,17 +46,12 @@ export const draftOf = (method: Summary.MethodSummary): RequestDraft => ({
   json: method.requestTemplate,
 })
 
-const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(text))
+const decodeJsonObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject))
 
 /** The request as a JSON object, or `None` while the text is not one. */
 export const parseRequestObject = (
   json: string
-): Option.Option<Readonly<Record<string, unknown>>> =>
-  pipe(
-    parseJson(json),
-    Option.filter(Predicate.isObject),
-    Option.filter((value) => !Array.isArray(value))
-  )
+): Option.Option<Readonly<Record<string, unknown>>> => decodeJsonObject(json)
 
 /** The request text with one field of the request object set to `value`. */
 export const writeRequestField = (

@@ -1,7 +1,9 @@
-import { Array, Context, Data, Effect, Layer, MutableRef, Option, pipe } from 'effect'
+import { Array, Context, Effect, Layer, Option, Ref, Schema, pipe } from 'effect'
 
 import type { DescMethod, DescService, FileRegistry, Message } from '@bufbuild/protobuf'
 import { type ChannelHandles, makeChannelHandles } from '@dxfeed/dxlink-console-effect-core'
+
+import type { CallFailure } from './call'
 
 /**
  * How many registries the store keeps addressable. The request form refers to the one it
@@ -52,39 +54,47 @@ type Retained = Readonly<{
   registries: ReadonlyArray<RetainedRegistry>
 }>
 
+/**
+ * A store of its own, for one plugin.
+ *
+ * The plugin is composed synchronously, before any Effect runs, and the store has to exist by
+ * then so its request form and its channels can share it; hence `Ref.makeUnsafe`.
+ */
 export const makeRegistryStore = (): RegistryStore => {
-  const ref = MutableRef.make<Retained>({ nextRegistryId: 1, registries: [] })
+  const ref = Ref.makeUnsafe<Retained>({ nextRegistryId: 1, registries: [] })
 
-  return {
-    add: (registry) =>
-      Effect.sync(() => {
-        const { nextRegistryId, registries } = MutableRef.get(ref)
-        MutableRef.set(ref, {
-          nextRegistryId: nextRegistryId + 1,
-          registries: pipe(
-            registries,
-            Array.prepend({ registryId: nextRegistryId, registry }),
-            Array.take(MAX_RETAINED_REGISTRIES)
-          ),
-        })
+  const add = Effect.fn('RpcRegistry.add')(function* (registry: FileRegistry) {
+    return yield* Ref.modify(ref, ({ nextRegistryId, registries }): [number, Retained] => [
+      nextRegistryId,
+      {
+        nextRegistryId: nextRegistryId + 1,
+        registries: pipe(
+          registries,
+          Array.prepend({ registryId: nextRegistryId, registry }),
+          Array.take(MAX_RETAINED_REGISTRIES)
+        ),
+      },
+    ])
+  })
 
-        return nextRegistryId
-      }),
-    get: (registryId) =>
-      Effect.sync(() =>
-        pipe(
-          MutableRef.get(ref).registries,
-          Array.findFirst((retained) => retained.registryId === registryId),
-          Option.map((retained) => retained.registry)
-        )
-      ),
-  }
+  const get = Effect.fn('RpcRegistry.get')(function* (registryId: number) {
+    const { registries } = yield* Ref.get(ref)
+
+    return pipe(
+      registries,
+      Array.findFirst((retained) => retained.registryId === registryId),
+      Option.map((retained) => retained.registry)
+    )
+  })
+
+  return RpcRegistry.of({ add, get })
 }
 
 /** A method that cannot be resolved; `message` says why, in words for the user. */
-export class MethodNotAvailable extends Data.TaggedError('MethodNotAvailable')<{
-  message: string
-}> {}
+export class MethodNotAvailable extends Schema.TaggedError<MethodNotAvailable>()(
+  'MethodNotAvailable',
+  { message: Schema.String }
+) {}
 
 /** A method as a Model names it: the registry it was summarized from, and where it is there. */
 export type MethodAddress = Readonly<{
@@ -101,40 +111,39 @@ export const REGISTRY_NOT_RETAINED =
  * The live descriptors of a method, from the registry its address names. Fails when that
  * registry is not retained, rather than answering from whichever registry was loaded last.
  */
-export const resolveMethod = ({
+export const resolveMethod = Effect.fn('resolveMethod')(function* ({
   registryId,
   serviceName,
   methodLocalName,
-}: MethodAddress): Effect.Effect<
+}: MethodAddress): Effect.fn.Return<
   Readonly<{ service: DescService; method: DescMethod }>,
   MethodNotAvailable,
   RpcRegistry
-> =>
-  Effect.gen(function* () {
-    const store = yield* RpcRegistry
-    const maybeRegistry = yield* store.get(registryId)
-    if (Option.isNone(maybeRegistry)) {
-      return yield* new MethodNotAvailable({ message: REGISTRY_NOT_RETAINED })
-    }
-    const service = maybeRegistry.value.getService(serviceName)
-    const method = service?.method[methodLocalName]
-    if (service === undefined || method === undefined) {
-      return yield* new MethodNotAvailable({
-        message: `The loaded definitions do not declare ${serviceName}/${methodLocalName}`,
-      })
-    }
+> {
+  const store = yield* RpcRegistry
+  const maybeRegistry = yield* store.get(registryId)
+  if (Option.isNone(maybeRegistry)) {
+    return yield* new MethodNotAvailable({ message: REGISTRY_NOT_RETAINED })
+  }
+  const service = maybeRegistry.value.getService(serviceName)
+  const method = service?.method[methodLocalName]
+  if (service === undefined || method === undefined) {
+    return yield* new MethodNotAvailable({
+      message: `The loaded definitions do not declare ${serviceName}/${methodLocalName}`,
+    })
+  }
 
-    return { service, method }
-  })
+  return { service, method }
+})
 
 /** One live call. */
 export type CallHandle = Readonly<{
   /** The method being called; later requests of a bidirectional call are parsed against it. */
   method: DescMethod
   /** Send another request. `None` unless the method is bidirectional. */
-  maybeSend: Option.Option<(message: Message) => void>
-  /** Cancel the call, which releases its channel. May throw; the call is released regardless. */
-  stop: () => void
+  maybeSend: Option.Option<(message: Message) => Effect.Effect<void, CallFailure>>
+  /** Cancel the call, which releases its channel, whether or not ending its requests fails. */
+  stop: Effect.Effect<void>
 }>
 
 /**
@@ -146,6 +155,6 @@ export class RpcHandles extends Context.Service<RpcHandles, ChannelHandles<CallH
 ) {
   static readonly layer: Layer.Layer<RpcHandles> = Layer.effect(
     RpcHandles,
-    makeChannelHandles<CallHandle>()
+    Effect.map(makeChannelHandles<CallHandle>(), RpcHandles.of)
   )
 }

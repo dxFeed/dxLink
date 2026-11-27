@@ -1,15 +1,14 @@
 import { Component } from '@effect/ui'
-import { Layer, Option } from 'effect'
+import { Layer } from 'effect'
 
 import { channelLive, isChannelCardOpen } from '@dxfeed/dxlink-console-effect-core'
 
 import { FeedHandles } from '../live/service'
-import { FeedConfigCodec } from '../request/model'
-import { feedCommandsLayer } from './command'
+import { copyEventsLayer, feedCommandsLayer } from './command'
 import { connect } from './connect'
 import { FeedChannelDef } from './definition'
 import { FeedChannelMessage } from './message'
-import { initialFeedChannelModel, needsConnection, update } from './update'
+import { initFeedChannel, needsConnection, update } from './update'
 import { FeedChannelView } from './view/view'
 
 /**
@@ -17,20 +16,14 @@ import { FeedChannelView } from './view/view'
  * its events table, or a candle chart. For tests that provide their own Layers.
  */
 export const FeedChannelNoDeps = FeedChannelDef.make({
-  init: ($) =>
-    Option.match(FeedConfigCodec.decode($.props.config), {
-      onNone: () => {
-        throw new Error(`Feed channel ${$.props.channelId} was opened with an unreadable config`)
-      },
-      onSome: (config) => initialFeedChannelModel($.props.channelId, config),
-    }),
+  init: ($) => initFeedChannel($.props),
   update,
   subscriptions: ({ model, props }) => [
     isChannelCardOpen(model.card) &&
       needsConnection(model.lifecycle) &&
       channelLive({
         channelId: props.channelId,
-        channel: model,
+        channel: { channelId: props.channelId, maybeConfig: model.maybeConfig },
         connect,
         onDefect: (error) => FeedChannelMessage.FailedConnector({ error }),
       }),
@@ -38,7 +31,12 @@ export const FeedChannelNoDeps = FeedChannelDef.make({
   view: FeedChannelView,
 })
 
-/** One FEED channel card, with its Commands and the handles of the session's FEED channels. */
+/**
+ * One FEED channel card, with its Commands, the handles of the session's FEED channels and
+ * the clipboard its events are copied to.
+ */
 export const FeedChannel = FeedChannelNoDeps.pipe(
-  Component.provide(feedCommandsLayer.pipe(Layer.provideMerge(FeedHandles.layer)))
+  Component.provide(
+    Layer.merge(feedCommandsLayer.pipe(Layer.provideMerge(FeedHandles.layer)), copyEventsLayer)
+  )
 )

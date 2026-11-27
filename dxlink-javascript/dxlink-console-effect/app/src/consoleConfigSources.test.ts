@@ -1,128 +1,216 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { assert, describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
 
+import { collectWarnings } from './collectWarnings.fixture'
 import { readInjectedConfig, readSearchConfig } from './consoleConfigSources'
 
-let warn: ReturnType<typeof vi.spyOn>
-
-beforeEach(() => {
-  warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-})
-
-afterEach(() => {
-  warn.mockRestore()
-})
-
 describe('readSearchConfig', () => {
-  it('reads the three supported parameters', () => {
-    expect(readSearchConfig('?ws=wss://host&descriptors=/proto/docs&channels=rpc,feed')).toEqual({
-      core: { wsUrl: 'wss://host', channelKinds: ['rpc', 'feed'] },
-      descriptorSetUrl: '/proto/docs',
+  it.effect('reads the three supported parameters', () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(
+        yield* readSearchConfig('?ws=wss://host&descriptors=/proto/docs&channels=rpc,feed'),
+        {
+          core: { wsUrl: 'wss://host', channelKinds: ['rpc', 'feed'] },
+          descriptorSetUrl: '/proto/docs',
+        }
+      )
     })
-  })
+  )
 
-  it('ignores parameters it does not know', () => {
-    expect(readSearchConfig('?theme=dark&token=secret')).toEqual({ core: {} })
-  })
+  it.effect('ignores parameters it does not know', () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* readSearchConfig('?theme=dark&token=secret'), { core: {} })
+    })
+  )
 
-  it('ignores empty values rather than blanking a default', () => {
-    expect(readSearchConfig('?ws=&descriptors=%20&channels=')).toEqual({ core: {} })
-  })
+  it.effect('ignores empty values rather than blanking a default', () =>
+    Effect.gen(function* () {
+      const { value } = yield* collectWarnings(readSearchConfig('?ws=&descriptors=%20&channels='))
 
-  it('keeps every kind it is given, since only the plugins know which are real', () => {
-    // Validation happens in `resolveAppConsoleConfig`, where the registered plugin list is
-    // known — with an open kind vocabulary there is no fixed list to check against here.
-    expect(readSearchConfig('?channels=rpc,custom').core.channelKinds).toEqual(['rpc', 'custom'])
-  })
+      assert.deepStrictEqual(value, { core: {} })
+    })
+  )
 
-  it('de-duplicates repeated kinds', () => {
-    expect(readSearchConfig('?channels=rpc,rpc,feed').core.channelKinds).toEqual(['rpc', 'feed'])
-  })
+  it.effect('keeps every kind it is given, since only the plugins know which are real', () =>
+    Effect.gen(function* () {
+      // Validation happens in `resolveAppConsoleConfig`, where the registered plugin list is
+      // known — with an open kind vocabulary there is no fixed list to check against here.
+      const input = yield* readSearchConfig('?channels=rpc,custom')
 
-  it('drops blank entries in the channel list', () => {
-    expect(readSearchConfig('?channels=rpc,,feed').core.channelKinds).toEqual(['rpc', 'feed'])
-  })
+      assert.deepStrictEqual(input.core.channelKinds, ['rpc', 'custom'])
+    })
+  )
 
-  it('does not accept keepalive timings', () => {
-    expect(readSearchConfig('?keepalive=1&keepaliveInterval=1')).toEqual({ core: {} })
-  })
+  it.effect('de-duplicates repeated kinds', () =>
+    Effect.gen(function* () {
+      const input = yield* readSearchConfig('?channels=rpc,rpc,feed')
 
-  it('cannot pin a field, whatever the link says', () => {
-    expect(readSearchConfig('?locked=wsUrl').core.locked).toBeUndefined()
-  })
+      assert.deepStrictEqual(input.core.channelKinds, ['rpc', 'feed'])
+    })
+  )
+
+  it.effect('drops blank entries in the channel list, with a warning', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(readSearchConfig('?channels=rpc,,feed'))
+
+      assert.deepStrictEqual(value.core.channelKinds, ['rpc', 'feed'])
+      assert.strictEqual(warnings.length, 1)
+    })
+  )
+
+  it.effect('does not accept keepalive timings', () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* readSearchConfig('?keepalive=1&keepaliveInterval=1'), {
+        core: {},
+      })
+    })
+  )
+
+  it.effect('cannot pin a field, whatever the link says', () =>
+    Effect.gen(function* () {
+      const input = yield* readSearchConfig('?locked=wsUrl')
+
+      assert.isUndefined(input.core.locked)
+    })
+  )
 })
 
 describe('readInjectedConfig', () => {
-  it('returns nothing when the host injected nothing', () => {
-    expect(readInjectedConfig({})).toEqual({ core: {} })
-    expect(warn).not.toHaveBeenCalled()
-  })
+  it.effect('returns nothing when the host injected nothing', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(readInjectedConfig({}))
 
-  it('reads a full profile, splitting off what belongs to the RPC plugin', () => {
-    expect(
-      readInjectedConfig({
-        __DXLINK_CONFIG__: {
+      assert.deepStrictEqual(value, { core: {} })
+      assert.deepStrictEqual(warnings, [])
+    })
+  )
+
+  it.effect('reads a full profile, splitting off what belongs to the RPC plugin', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({
+          __DXLINK_CONFIG__: {
+            wsUrl: 'wss://gateway.example.com',
+            descriptorSetUrl: '/proto/docs',
+            keepalive: { interval: 10, timeout: 20, acceptTimeout: 30 },
+            channelKinds: ['rpc'],
+            locked: ['wsUrl', 'descriptorSetUrl'],
+          },
+        })
+      )
+
+      assert.deepStrictEqual(value, {
+        core: {
           wsUrl: 'wss://gateway.example.com',
-          descriptorSetUrl: '/proto/docs',
           keepalive: { interval: 10, timeout: 20, acceptTimeout: 30 },
           channelKinds: ['rpc'],
-          locked: ['wsUrl', 'descriptorSetUrl'],
+          locked: ['wsUrl'],
         },
+        descriptorSetUrl: '/proto/docs',
+        descriptorSetUrlLocked: true,
       })
-    ).toEqual({
-      core: {
+      assert.deepStrictEqual(warnings, [])
+    })
+  )
+
+  it.effect('trims text values', () =>
+    Effect.gen(function* () {
+      const input = yield* readInjectedConfig({
+        __DXLINK_CONFIG__: { wsUrl: '  wss://gateway.example.com ', channelKinds: [' rpc '] },
+      })
+
+      assert.deepStrictEqual(input.core, {
         wsUrl: 'wss://gateway.example.com',
-        keepalive: { interval: 10, timeout: 20, acceptTimeout: 30 },
         channelKinds: ['rpc'],
-        locked: ['wsUrl'],
-      },
-      descriptorSetUrl: '/proto/docs',
-      descriptorSetUrlLocked: true,
-    })
-  })
-
-  it('ignores keys it does not know', () => {
-    expect(readInjectedConfig({ __DXLINK_CONFIG__: { authToken: 'secret' } })).toEqual({ core: {} })
-  })
-
-  it('warns and falls back when the whole value is not an object', () => {
-    expect(readInjectedConfig({ __DXLINK_CONFIG__: 'wss://gateway.example.com' })).toEqual({
-      core: {},
-    })
-    expect(warn).toHaveBeenCalledOnce()
-  })
-
-  it('drops a bad field and keeps the good ones', () => {
-    expect(
-      readInjectedConfig({
-        __DXLINK_CONFIG__: { wsUrl: 42, descriptorSetUrl: '/proto/docs' },
       })
-    ).toEqual({ core: {}, descriptorSetUrl: '/proto/docs' })
-    expect(warn).toHaveBeenCalledOnce()
-  })
-
-  it('rejects keepalive timings that are not whole non-negative seconds', () => {
-    expect(
-      readInjectedConfig({
-        __DXLINK_CONFIG__: { keepalive: { interval: 1.5, timeout: -1, acceptTimeout: 30 } },
-      }).core
-    ).toEqual({ keepalive: { acceptTimeout: 30 } })
-  })
-
-  it('survives a malformed profile without throwing', () => {
-    expect(
-      readInjectedConfig({
-        __DXLINK_CONFIG__: { keepalive: 'fast', channelKinds: 'rpc', locked: 'wsUrl' },
-      })
-    ).toEqual({ core: {} })
-  })
-
-  it('keeps only the locks core recognises, and reports the descriptor one separately', () => {
-    const input = readInjectedConfig({
-      __DXLINK_CONFIG__: { locked: ['wsUrl', 'authToken'] },
     })
+  )
 
-    expect(input.core.locked).toEqual(['wsUrl'])
-    expect(input.descriptorSetUrlLocked).toBe(false)
-    expect(warn).toHaveBeenCalledOnce()
-  })
+  it.effect('ignores keys it does not know', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: { authToken: 'secret' } })
+      )
+
+      assert.deepStrictEqual(value, { core: {} })
+      assert.deepStrictEqual(warnings, [])
+    })
+  )
+
+  it.effect('warns and falls back when the whole value is not an object', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: 'wss://gateway.example.com' })
+      )
+
+      assert.deepStrictEqual(value, { core: {} })
+      assert.deepStrictEqual(warnings, [
+        'Console configuration: `window.__DXLINK_CONFIG__` must be an object; falling back to the default.',
+      ])
+    })
+  )
+
+  it.effect('treats an array as not an object', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: ['wss://gateway.example.com'] })
+      )
+
+      assert.deepStrictEqual(value, { core: {} })
+      assert.strictEqual(warnings.length, 1)
+    })
+  )
+
+  it.effect('drops a bad field and keeps the good ones', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: { wsUrl: 42, descriptorSetUrl: '/proto/docs' } })
+      )
+
+      assert.deepStrictEqual(value, { core: {}, descriptorSetUrl: '/proto/docs' })
+      assert.deepStrictEqual(warnings, [
+        'Console configuration: `wsUrl` must be a non-empty string; falling back to the default.',
+      ])
+    })
+  )
+
+  it.effect('rejects keepalive timings that are not whole non-negative seconds', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({
+          __DXLINK_CONFIG__: { keepalive: { interval: 1.5, timeout: -1, acceptTimeout: 30 } },
+        })
+      )
+
+      assert.deepStrictEqual(value.core, { keepalive: { acceptTimeout: 30 } })
+      assert.strictEqual(warnings.length, 2)
+    })
+  )
+
+  it.effect('survives a malformed profile without throwing', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({
+          __DXLINK_CONFIG__: { keepalive: 'fast', channelKinds: 'rpc', locked: 'wsUrl' },
+        })
+      )
+
+      assert.deepStrictEqual(value, { core: {} })
+      assert.strictEqual(warnings.length, 3)
+    })
+  )
+
+  it.effect('keeps only the locks core recognises, and reports the descriptor one separately', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: { locked: ['wsUrl', 'authToken'] } })
+      )
+
+      assert.deepStrictEqual(value.core.locked, ['wsUrl'])
+      assert.isFalse(value.descriptorSetUrlLocked)
+      assert.deepStrictEqual(warnings, [
+        'Console configuration: `locked` names unknown fields (authToken); falling back to the default.',
+      ])
+    })
+  )
 })

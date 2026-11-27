@@ -82,9 +82,10 @@ describe('lifecycle', () => {
           channelId: '1',
           config: FeedConfigCodec.encode({ view: 'Chart', feed: 'f', space: 's' }),
         })
-        assert.strictEqual(s.model.channelId, '1')
-        assert.strictEqual(s.model.feed, 'f')
-        assert.strictEqual(s.model.space, 's')
+        assert.deepStrictEqual(
+          s.model.maybeConfig,
+          Option.some({ view: 'Chart', feed: 'f', space: 's' })
+        )
         assert.deepStrictEqual(s.model.lifecycle, Lifecycle.Opening())
         assert.strictEqual(s.model.view._tag, 'Chart')
         assert.deepStrictEqual(
@@ -93,6 +94,30 @@ describe('lifecycle', () => {
         )
         assert.deepStrictEqual(s.subscriptions, ['live:"1"'])
         s.expectNone()
+      })
+  )
+
+  it.effect(
+    'a config that cannot be read is held as None, for the live side to report as a failed open',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(FeedChannelNoDeps, { channelId: '3', config: { view: 1 } })
+        assert.deepStrictEqual(s.model.maybeConfig, Option.none())
+        assert.deepStrictEqual(s.model.lifecycle, Lifecycle.Opening())
+        assert.deepStrictEqual(s.subscriptions, ['live:"3"'])
+        s.subscription(
+          'live:"3"',
+          FeedChannelMessage.FailedOpenChannel({
+            error: failure('The configuration of this Feed channel could not be read'),
+          })
+        )
+        assert.deepStrictEqual(s.model.lifecycle, Lifecycle.FailedToOpen())
+        assert.deepStrictEqual(s.subscriptions, [])
+        assert.strictEqual(summarize(s.model).subtitle, 'Feed · —')
+        assert.deepStrictEqual(summarize(s.model).maybeStatus, status('failed', 'Danger'))
+        assert.deepStrictEqual(errorMessagesOf(s.model), [
+          'The configuration of this Feed channel could not be read',
+        ])
       })
   )
 

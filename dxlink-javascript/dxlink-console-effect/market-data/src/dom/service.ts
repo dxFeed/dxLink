@@ -1,4 +1,4 @@
-import { Context, Layer } from 'effect'
+import { Context, Effect, Layer } from 'effect'
 
 import type { DXLinkDepthOfMarket } from '@dxfeed/dxlink-api'
 import { type ChannelHandles, makeChannelHandles } from '@dxfeed/dxlink-console-effect-core'
@@ -14,7 +14,10 @@ export type DomHandle = Readonly<{
  * provides it, so its live side and its Commands share one instance per session.
  */
 export class DomHandles extends Context.Service<DomHandles, ChannelHandles<DomHandle>>()(
-  'DomHandles'
+  '@dxfeed/dxlink-console-effect-market-data/dom/DomHandles'
 ) {
-  static readonly layer = Layer.effect(DomHandles, makeChannelHandles<DomHandle>())
+  static readonly layer = Layer.effect(
+    DomHandles,
+    Effect.map(makeChannelHandles<DomHandle>(), DomHandles.of)
+  )
 }

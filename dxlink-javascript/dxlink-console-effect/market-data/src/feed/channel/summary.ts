@@ -2,7 +2,7 @@ import { Option } from 'effect'
 
 import type { ChannelStatus, ChannelSummary } from '@dxfeed/dxlink-console-effect-core'
 
-import { type FeedChannelModel, Lifecycle, type OpenedChannel, View } from './model'
+import { type FeedChannelModel, Lifecycle, type OpenedChannel } from './model'
 
 const statusOf = (lifecycle: Lifecycle): ChannelStatus =>
   Lifecycle.match(lifecycle, {
@@ -29,9 +29,10 @@ export const summarize = (model: FeedChannelModel): ChannelSummary => {
   const maybeChannel = maybeOpenedChannel(model.lifecycle)
 
   return {
-    subtitle: View.match(model.view, {
-      Subscriptions: () => 'Feed · subscriptions',
-      Chart: () => 'Feed · candle chart',
+    subtitle: Option.match(model.maybeConfig, {
+      onNone: () => 'Feed · —',
+      onSome: (config) =>
+        config.view === 'Chart' ? 'Feed · candle chart' : 'Feed · subscriptions',
     }),
     maybeStatus: Option.some(statusOf(model.lifecycle)),
     maybeChannelId: Option.map(maybeChannel, (channel) => channel.protocolChannelId),

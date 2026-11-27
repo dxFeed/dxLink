@@ -1,8 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { assert, describe, it } from '@effect/vitest'
+import { Effect, Option } from 'effect'
 
-import { Option } from 'effect'
-import { afterEach, beforeEach, vi } from 'vitest'
-
+import { collectWarnings } from './collectWarnings.fixture'
 import {
   type AppConsoleSources,
   resolveAppConsoleConfig,
@@ -18,82 +17,87 @@ const sources = (
 // but it follows the profile's precedence rules.
 describe('resolveDescriptorSettings', () => {
   it('is empty when nothing supplies a URL', () => {
-    expect(resolveDescriptorSettings(sources())).toEqual({ url: '', isLocked: false })
+    assert.deepStrictEqual(resolveDescriptorSettings(sources()), { url: '', isLocked: false })
   })
 
   it('lets the query string override the injected config', () => {
-    expect(
+    assert.deepStrictEqual(
       resolveDescriptorSettings(
         sources(
           { core: {}, descriptorSetUrl: '/injected' },
           { core: {}, descriptorSetUrl: '/link' }
         )
-      )
-    ).toEqual({ url: '/link', isLocked: false })
+      ),
+      { url: '/link', isLocked: false }
+    )
   })
 
   it('ignores the query string once the host has pinned the URL', () => {
-    expect(
+    assert.deepStrictEqual(
       resolveDescriptorSettings(
         sources(
           { core: {}, descriptorSetUrl: '/pinned', descriptorSetUrlLocked: true },
           { core: {}, descriptorSetUrl: '/link' }
         )
-      )
-    ).toEqual({ url: '/pinned', isLocked: true })
+      ),
+      { url: '/pinned', isLocked: true }
+    )
   })
 
   it('cannot be pinned from the query string', () => {
     // Only the injected config may lock — a link is written by whoever opened it.
-    expect(
+    assert.deepStrictEqual(
       resolveDescriptorSettings(
         sources({ core: {} }, { core: {}, descriptorSetUrl: '/link', descriptorSetUrlLocked: true })
-      )
-    ).toEqual({ url: '/link', isLocked: false })
+      ),
+      { url: '/link', isLocked: false }
+    )
   })
 })
 
 describe('resolveAppConsoleConfig', () => {
   const location = { protocol: 'https:', host: 'demo.dxfeed.com', pathname: '/debug' }
-  let warn: ReturnType<typeof vi.spyOn>
 
-  beforeEach(() => {
-    warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-  })
+  it.effect('derives the URL from the page in production and uses the relay in development', () =>
+    Effect.gen(function* () {
+      const production = yield* resolveAppConsoleConfig(sources(), ['feed'], location, true)
+      const development = yield* resolveAppConsoleConfig(sources(), ['feed'], location, false)
 
-  afterEach(() => {
-    warn.mockRestore()
-  })
+      assert.strictEqual(production.wsUrl, 'wss://demo.dxfeed.com')
+      assert.strictEqual(development.wsUrl, 'wss://dxlink-md-ws-dev.dxkube.com')
+    })
+  )
 
-  it('derives the URL from the page in production and uses the relay in development', () => {
-    expect(resolveAppConsoleConfig(sources(), ['feed'], location, true).wsUrl).toBe(
-      'wss://demo.dxfeed.com'
-    )
-    expect(resolveAppConsoleConfig(sources(), ['feed'], location, false).wsUrl).toBe(
-      'wss://dxlink-md-ws-dev.dxkube.com'
-    )
-  })
+  it.effect('drops channel kinds no registered plugin provides, with a warning', () =>
+    Effect.gen(function* () {
+      const { value: config, warnings } = yield* collectWarnings(
+        resolveAppConsoleConfig(
+          sources({ core: {} }, { core: { channelKinds: ['rpc', 'custom'] } }),
+          ['feed', 'rpc'],
+          location,
+          true
+        )
+      )
 
-  it('drops channel kinds no registered plugin provides, with a warning', () => {
-    const config = resolveAppConsoleConfig(
-      sources({ core: {} }, { core: { channelKinds: ['rpc', 'custom'] } }),
-      ['feed', 'rpc'],
-      location,
-      true
-    )
+      assert.deepStrictEqual(config.maybeChannelKinds, Option.some(['rpc']))
+      assert.deepStrictEqual(warnings, [
+        'Console configuration: no channel service provides (custom); ignoring.',
+      ])
+    })
+  )
 
-    expect(config.maybeChannelKinds).toEqual(Option.some(['rpc']))
-    expect(warn).toHaveBeenCalledOnce()
-  })
+  it.effect('ignores a channel list that names nothing registered', () =>
+    Effect.gen(function* () {
+      const { value: config } = yield* collectWarnings(
+        resolveAppConsoleConfig(
+          sources({ core: { channelKinds: ['custom'] } }),
+          ['feed', 'rpc'],
+          location,
+          true
+        )
+      )
 
-  it('ignores a channel list that names nothing registered', () => {
-    const config = resolveAppConsoleConfig(
-      sources({ core: { channelKinds: ['custom'] } }),
-      ['feed', 'rpc'],
-      location,
-      true
-    )
-
-    expect(config.maybeChannelKinds).toEqual(Option.none())
-  })
+      assert.deepStrictEqual(config.maybeChannelKinds, Option.none())
+    })
+  )
 })

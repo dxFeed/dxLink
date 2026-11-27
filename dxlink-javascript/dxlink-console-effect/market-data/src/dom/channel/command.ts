@@ -1,7 +1,8 @@
 import { Command } from '@effect/ui'
 import { Array, Effect, Option, Schema } from 'effect'
 
-import { errorMessage, reportFailure } from '../failure'
+import { ChannelFailure, attempt } from '../../lib/failure'
+import { reportFailure } from '../failure'
 import { DomHandles } from '../service'
 import { DomChannelMessage } from './message'
 
@@ -31,34 +32,36 @@ export class ConfigureDomChannel extends Command.Service<ConfigureDomChannel>()(
         handles.get(channelId).pipe(
           Effect.flatMap(
             Option.match({
-              onNone: () => Effect.fail('DOM channel is not open, so it cannot be configured'),
+              onNone: () =>
+                Effect.fail(
+                  new ChannelFailure({
+                    message: 'DOM channel is not open, so it cannot be configured',
+                  })
+                ),
               onSome: ({ dom }) =>
-                Effect.try({
-                  try: () => {
-                    dom.configure({
-                      ...Option.match(maybeAggregationPeriod, {
-                        onNone: () => ({}),
-                        onSome: (acceptAggregationPeriod) => ({ acceptAggregationPeriod }),
+                attempt(() => {
+                  dom.configure({
+                    ...Option.match(maybeAggregationPeriod, {
+                      onNone: () => ({}),
+                      onSome: (acceptAggregationPeriod) => ({ acceptAggregationPeriod }),
+                    }),
+                    ...Option.match(maybeDepthLimit, {
+                      onNone: () => ({}),
+                      onSome: (acceptDepthLimit) => ({ acceptDepthLimit }),
+                    }),
+                    ...Option.match(maybeOrderFields, {
+                      onNone: () => ({}),
+                      onSome: (orderFields) => ({
+                        acceptOrderFields: Array.fromIterable(orderFields),
                       }),
-                      ...Option.match(maybeDepthLimit, {
-                        onNone: () => ({}),
-                        onSome: (acceptDepthLimit) => ({ acceptDepthLimit }),
-                      }),
-                      ...Option.match(maybeOrderFields, {
-                        onNone: () => ({}),
-                        onSome: (orderFields) => ({
-                          acceptOrderFields: Array.fromIterable(orderFields),
-                        }),
-                      }),
-                    })
-                  },
-                  catch: errorMessage,
+                    }),
+                  })
                 }),
             })
           ),
           Effect.as(DomChannelMessage.SucceededConfigureDomChannel()),
-          Effect.catch((message) =>
-            Effect.map(reportFailure(message), (error) =>
+          Effect.catchTag('ChannelFailure', (failure) =>
+            Effect.map(reportFailure(failure), (error) =>
               DomChannelMessage.FailedConfigureDomChannel({ error })
             )
           )

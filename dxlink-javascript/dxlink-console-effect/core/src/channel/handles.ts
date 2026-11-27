@@ -1,4 +1,4 @@
-import { Effect, MutableHashMap, type Option } from 'effect'
+import { Effect, HashMap, type Option, Ref } from 'effect'
 
 /**
  * The live objects behind a plugin's open channels, as its Commands find them.
@@ -13,8 +13,13 @@ import { Effect, MutableHashMap, type Option } from 'effect'
  * with its Commands:
  *
  * ```ts
- * class DomHandles extends Context.Service<DomHandles, ChannelHandles<DomHandle>>()('DomHandles') {
- *   static readonly layer = Layer.effect(DomHandles, makeChannelHandles<DomHandle>())
+ * class DomHandles extends Context.Service<DomHandles, ChannelHandles<DomHandle>>()(
+ *   '@dxfeed/dxlink-console-effect-market-data/dom/DomHandles'
+ * ) {
+ *   static readonly layer = Layer.effect(
+ *     DomHandles,
+ *     Effect.map(makeChannelHandles<DomHandle>(), DomHandles.of)
+ *   )
  * }
  * export const DomChannel = DomChannelNoDeps.pipe(
  *   Component.provide(ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandles.layer)))
@@ -32,21 +37,12 @@ export type ChannelHandles<Handle> = Readonly<{
 }>
 
 export const makeChannelHandles = <Handle>(): Effect.Effect<ChannelHandles<Handle>> =>
-  Effect.sync(() => {
-    const handles = MutableHashMap.empty<string, Handle>()
-
-    return {
-      put: (channelId, handle) =>
-        Effect.sync(() => {
-          MutableHashMap.set(handles, channelId, handle)
-        }),
-      get: (channelId) => Effect.sync(() => MutableHashMap.get(handles, channelId)),
-      take: (channelId) =>
-        Effect.sync(() => {
-          const maybeHandle = MutableHashMap.get(handles, channelId)
-          MutableHashMap.remove(handles, channelId)
-
-          return maybeHandle
-        }),
-    }
-  })
+  Effect.map(Ref.make(HashMap.empty<string, Handle>()), (handles): ChannelHandles<Handle> => ({
+    put: (channelId, handle) => Ref.update(handles, HashMap.set(channelId, handle)),
+    get: (channelId) => Effect.map(Ref.get(handles), HashMap.get(channelId)),
+    take: (channelId) =>
+      Ref.modify(handles, (current) => [
+        HashMap.get(current, channelId),
+        HashMap.remove(current, channelId),
+      ]),
+  }))

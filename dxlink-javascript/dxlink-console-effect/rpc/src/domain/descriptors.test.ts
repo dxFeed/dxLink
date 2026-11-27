@@ -1,24 +1,30 @@
-import { Cause, Effect } from 'effect'
+import { assert, describe, expect, it } from '@effect/vitest'
+import { Cause, Effect, Layer } from 'effect'
 import { FetchHttpClient } from 'effect/http'
-import { describe, expect, it, vi } from 'vitest'
+import { vi } from 'vitest'
 
 import { clone, toBinary } from '@bufbuild/protobuf'
 import { FileDescriptorSetSchema } from '@bufbuild/protobuf/wkt'
 
-import { binaryDescriptorSet, descriptorSet, jsonDescriptorSet } from './descriptors.fixture'
+import {
+  binaryDescriptorSet,
+  descriptorSet,
+  jsonDescriptorSet,
+  registryOf,
+} from './descriptors.fixture'
 import {
   createRequestTemplate,
+  decodeRegistry,
   fetchDescriptorSet,
   formatMessage,
   isMethodSupported,
   listServices,
-  parseDescriptorSet,
   parseRequest,
 } from './descriptors'
 import { summarizeRegistry } from './summary'
 
 const orderMessage = () => {
-  const service = parseDescriptorSet(binaryDescriptorSet()).getService('demo.v1.OrderService')
+  const service = registryOf().getService('demo.v1.OrderService')
   const method = service?.method['issue']
   if (method === undefined) {
     throw new Error('missing test descriptor')
@@ -29,25 +35,23 @@ const orderMessage = () => {
 
 const SERVICE_NAMES = ['demo.v1.AccountService', 'demo.v1.OrderService']
 
-describe('parseDescriptorSet', () => {
+describe('decodeRegistry', () => {
   it('reads a binary descriptor set', () => {
-    expect(
-      listServices(parseDescriptorSet(binaryDescriptorSet())).map((service) => service.typeName)
-    ).toEqual(SERVICE_NAMES)
+    expect(listServices(registryOf()).map((service) => service.typeName)).toEqual(SERVICE_NAMES)
   })
 
   it('reads a protobuf-JSON descriptor set', () => {
     // Which encoding an endpoint serves is its own choice, so both are accepted and told
     // apart by the first non-whitespace byte.
     expect(
-      listServices(parseDescriptorSet(jsonDescriptorSet())).map((service) => service.typeName)
+      listServices(registryOf(jsonDescriptorSet())).map((service) => service.typeName)
     ).toEqual(SERVICE_NAMES)
   })
 })
 
 describe('isMethodSupported', () => {
   it('rejects client-streaming methods, which the dxLink wire cannot carry', () => {
-    const service = parseDescriptorSet(binaryDescriptorSet()).getService('demo.v1.OrderService')
+    const service = registryOf().getService('demo.v1.OrderService')
 
     expect(service?.methods.filter(isMethodSupported).map((method) => method.name)).toEqual([
       'Issue',
@@ -73,7 +77,7 @@ describe('a descriptor set that omits json_name', () => {
   }
 
   const strippedOrderMessage = () => {
-    const message = parseDescriptorSet(stripped()).getMessage('demo.v1.Order')
+    const message = registryOf(stripped()).getMessage('demo.v1.Order')
     if (message === undefined) {
       throw new Error('missing test descriptor')
     }
@@ -87,20 +91,19 @@ describe('a descriptor set that omits json_name', () => {
     expect(strippedOrderMessage().fields.map((field) => field.jsonName)).toEqual(FIELD_NAMES)
   })
 
-  it('encodes a request under the deduced names, not one empty key', () => {
-    // Left alone, every field of the message lands on `""` and all but the last is lost —
-    // a request no server can read.
-    const message = strippedOrderMessage()
-    const parsed = parseRequest(message, '{"symbol":"AAPL","quantity":"10"}')
-    if ('error' in parsed) {
-      throw new Error(parsed.error)
-    }
+  it.effect('encodes a request under the deduced names, not one empty key', () =>
+    Effect.gen(function* () {
+      // Left alone, every field of the message lands on `""` and all but the last is lost —
+      // a request no server can read.
+      const message = strippedOrderMessage()
+      const request = yield* parseRequest(message, '{"symbol":"AAPL","quantity":"10"}')
 
-    expect(formatMessage(message, parsed.message)).toEqual({
-      symbol: 'AAPL',
-      quantity: '10',
+      assert.deepStrictEqual(formatMessage(message, request), {
+        symbol: 'AAPL',
+        quantity: '10',
+      })
     })
-  })
+  )
 
   it('keys the request template by the deduced names', () => {
     expect(Object.keys(createRequestTemplate(strippedOrderMessage()))).toEqual(FIELD_NAMES)
@@ -122,40 +125,45 @@ describe('createRequestTemplate', () => {
 })
 
 describe('parseRequest', () => {
-  it('accepts a request that matches the descriptor', () => {
-    const result = parseRequest(orderMessage(), '{"symbol":"AAPL","quantity":"10","side":"SELL"}')
+  it.effect('accepts a request that matches the descriptor', () =>
+    Effect.gen(function* () {
+      const request = yield* parseRequest(
+        orderMessage(),
+        '{"symbol":"AAPL","quantity":"10","side":"SELL"}'
+      )
 
-    expect(result).toEqual({
-      message: expect.objectContaining({
-        symbol: 'AAPL',
-        quantity: 10n,
-        side: 1,
-      }),
+      expect(request).toEqual(expect.objectContaining({ symbol: 'AAPL', quantity: 10n, side: 1 }))
     })
-  })
+  )
 
-  it('reports malformed JSON before anything reaches the wire', () => {
-    const result = parseRequest(orderMessage(), '{"symbol":')
+  it.effect('reports malformed JSON before anything reaches the wire', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(parseRequest(orderMessage(), '{"symbol":'))
 
-    expect(result).toHaveProperty('error', expect.stringContaining('Invalid JSON'))
-  })
+      assert.include(error.message, 'Invalid JSON')
+    })
+  )
 
-  it('reports a field the message does not declare', () => {
-    // A silently dropped typo is the failure mode this form exists to prevent.
-    const result = parseRequest(orderMessage(), '{"smybol":"AAPL"}')
+  it.effect('reports a field the message does not declare', () =>
+    Effect.gen(function* () {
+      // A silently dropped typo is the failure mode this form exists to prevent.
+      const error = yield* Effect.flip(parseRequest(orderMessage(), '{"smybol":"AAPL"}'))
 
-    expect(result).toHaveProperty('error', expect.stringContaining('smybol'))
-  })
+      assert.include(error.message, 'smybol')
+    })
+  )
 
-  it('reports a value of the wrong type', () => {
-    const result = parseRequest(orderMessage(), '{"live":"yes"}')
+  it.effect('reports a value of the wrong type', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(parseRequest(orderMessage(), '{"live":"yes"}'))
 
-    expect(result).toHaveProperty('error', expect.stringContaining('live'))
-  })
+      assert.include(error.message, 'live')
+    })
+  )
 })
 
 describe('summarizeRegistry', () => {
-  const services = summarizeRegistry(parseDescriptorSet(binaryDescriptorSet()))
+  const services = summarizeRegistry(registryOf())
   const orderService = services.find((service) => service.typeName === 'demo.v1.OrderService')
 
   it('lists every method with its dxLink interaction model', () => {
@@ -195,65 +203,102 @@ describe('summarizeRegistry', () => {
   })
 })
 
+describe('decodeRegistry of bytes that are not a descriptor set', () => {
+  it.effect('fails with a DescriptorSetError rather than throwing', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(decodeRegistry(new TextEncoder().encode('{"file":')))
+
+      assert.strictEqual(error._tag, 'DescriptorSetError')
+    })
+  )
+})
+
 describe('fetchDescriptorSet', () => {
-  /** Run the fetch against a stand-in for the browser's `fetch`. */
-  const runWith = <A, E>(fetchStub: typeof fetch, effect: Effect.Effect<A, E>) =>
-    Effect.runPromise(Effect.provideService(effect, FetchHttpClient.Fetch, fetchStub))
+  /** The browser's HTTP client over a stand-in for its `fetch`. */
+  const httpWith = (fetchStub: typeof fetch) =>
+    FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchStub)))
 
-  it('asks for the binary representation, and for nothing that matches JSON', async () => {
-    // dxLink's schema endpoint negotiates on Accept and treats a wildcard as a vote for
-    // JSON, so a request that carries one gets the larger representation back.
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValue(new Response(binaryDescriptorSet(), { status: 200 }))
-
-    await runWith(fetchMock, fetchDescriptorSet('/proto/docs'))
-
-    const accept = String(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('accept'))
-    expect(accept).toContain('application/protobuf')
-    expect(accept).not.toContain('*')
-    expect(accept).not.toContain('json')
-  })
-
-  it('reads whichever representation the endpoint actually serves', async () => {
-    // The Accept header is a request, not a guarantee: an endpoint that only speaks
-    // protobuf-JSON still has to work.
-    const registry = await runWith(
-      vi.fn<typeof fetch>().mockResolvedValue(new Response(jsonDescriptorSet(), { status: 200 })),
-      fetchDescriptorSet('/proto/docs')
-    )
-
-    expect(listServices(registry).map((service) => service.typeName)).toEqual(SERVICE_NAMES)
-  })
-
-  it('reports the status when the endpoint refuses', async () => {
-    const error = await runWith(
-      vi
+  it.effect('asks for the binary representation, and for nothing that matches JSON', () =>
+    Effect.gen(function* () {
+      // dxLink's schema endpoint negotiates on Accept and treats a wildcard as a vote for
+      // JSON, so a request that carries one gets the larger representation back.
+      const fetchMock = vi
         .fn<typeof fetch>()
-        .mockResolvedValue(new Response(null, { status: 404, statusText: 'Not Found' })),
-      Effect.flip(fetchDescriptorSet('/proto/docs'))
-    )
+        .mockResolvedValue(new Response(binaryDescriptorSet(), { status: 200 }))
 
-    expect(error.message).toContain('404')
-  })
+      yield* Effect.provide(fetchDescriptorSet('/proto/docs'), httpWith(fetchMock))
 
-  it('explains an opaque network failure, keeping the original as the cause', async () => {
-    const cause = new TypeError('Failed to fetch')
-    const error = await runWith(
-      vi.fn<typeof fetch>().mockRejectedValue(cause),
-      Effect.flip(fetchDescriptorSet('http://elsewhere/proto/docs'))
-    )
+      const accept = String(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('accept'))
+      assert.include(accept, 'application/protobuf')
+      assert.notInclude(accept, '*')
+      assert.notInclude(accept, 'json')
+    })
+  )
 
-    expect(error.message).toMatch(/cross-origin/)
-    expect(Cause.pretty(Cause.fail(error.cause))).toContain('Failed to fetch')
-  })
+  it.effect('reads whichever representation the endpoint actually serves', () =>
+    Effect.gen(function* () {
+      // The Accept header is a request, not a guarantee: an endpoint that only speaks
+      // protobuf-JSON still has to work.
+      const registry = yield* Effect.provide(
+        fetchDescriptorSet('/proto/docs'),
+        httpWith(
+          vi
+            .fn<typeof fetch>()
+            .mockResolvedValue(new Response(jsonDescriptorSet(), { status: 200 }))
+        )
+      )
 
-  it('reports bytes that are not a descriptor set', async () => {
-    const error = await runWith(
-      vi.fn<typeof fetch>().mockResolvedValue(new Response('{"file":', { status: 200 })),
-      Effect.flip(fetchDescriptorSet('/proto/docs'))
-    )
+      assert.deepStrictEqual(
+        listServices(registry).map((service) => service.typeName),
+        SERVICE_NAMES
+      )
+    })
+  )
 
-    expect(error._tag).toBe('DescriptorSetError')
-  })
+  it.effect('reports the status when the endpoint refuses', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        Effect.provide(
+          fetchDescriptorSet('/proto/docs'),
+          httpWith(
+            vi
+              .fn<typeof fetch>()
+              .mockResolvedValue(new Response(null, { status: 404, statusText: 'Not Found' }))
+          )
+        )
+      )
+
+      assert.include(error.message, '404')
+    })
+  )
+
+  it.effect('explains an opaque network failure, keeping the original as the cause', () =>
+    Effect.gen(function* () {
+      const cause = new TypeError('Failed to fetch')
+      const error = yield* Effect.flip(
+        Effect.provide(
+          fetchDescriptorSet('http://elsewhere/proto/docs'),
+          httpWith(vi.fn<typeof fetch>().mockRejectedValue(cause))
+        )
+      )
+
+      assert.match(error.message, /cross-origin/)
+      assert.include(Cause.pretty(Cause.fail(error.cause)), 'Failed to fetch')
+    })
+  )
+
+  it.effect('reports bytes that are not a descriptor set', () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        Effect.provide(
+          fetchDescriptorSet('/proto/docs'),
+          httpWith(
+            vi.fn<typeof fetch>().mockResolvedValue(new Response('{"file":', { status: 200 }))
+          )
+        )
+      )
+
+      assert.strictEqual(error._tag, 'DescriptorSetError')
+    })
+  )
 })

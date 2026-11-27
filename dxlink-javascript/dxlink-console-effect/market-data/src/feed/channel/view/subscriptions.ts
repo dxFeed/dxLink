@@ -287,33 +287,31 @@ const SubscriptionSection = (h: H, state: SubscriptionsState) => {
             ? [DocLink(h, CANDLE_SYMBOLS_DOC_URL, 'Candle symbol'), ', e.g. AAPL{=d}']
             : ['Market symbol, e.g. AAPL']
         ),
-        form.kind === 'Indexed'
-          ? Kit.ComboboxField(h, {
-              key: 'subscription-source',
-              label: 'Order source',
-              text: form.source,
-              open: form.isSourceOpen,
-              suggestions: FEED_ORDER_SOURCES,
-              helper: ['Order sources on ', DocLink(h, ORDER_SOURCES_DOC_URL, 'kb.dxfeed.com')],
-              onInput: (value) => FeedChannelMessage.UpdatedSubscriptionSource({ value }),
-              onRequestedOpen: FeedChannelMessage.RequestedOpenSubscriptionSourceCombobox(),
-              onRequestedClose: FeedChannelMessage.RequestedCloseSubscriptionSourceCombobox(),
-            })
-          : null,
-        form.kind === 'TimeSeries'
-          ? WithHelp(
-              h,
-              [
-                Kit.TextField(h, {
-                  id: h.id('from-time'),
-                  label: 'From time',
-                  value: form.fromTime,
-                  onInput: (value) => FeedChannelMessage.UpdatedSubscriptionFromTime({ value }),
-                }),
-              ],
-              [DocLink(h, EPOCH_MILLIS_DOC_URL, 'Unix ms'), ', or 0 for full history']
-            )
-          : null,
+        form.kind === 'Indexed' &&
+          Kit.ComboboxField(h, {
+            key: 'subscription-source',
+            label: 'Order source',
+            text: form.source,
+            open: form.isSourceOpen,
+            suggestions: FEED_ORDER_SOURCES,
+            helper: ['Order sources on ', DocLink(h, ORDER_SOURCES_DOC_URL, 'kb.dxfeed.com')],
+            onInput: (value) => FeedChannelMessage.UpdatedSubscriptionSource({ value }),
+            onRequestedOpen: FeedChannelMessage.RequestedOpenSubscriptionSourceCombobox(),
+            onRequestedClose: FeedChannelMessage.RequestedCloseSubscriptionSourceCombobox(),
+          }),
+        form.kind === 'TimeSeries' &&
+          WithHelp(
+            h,
+            [
+              Kit.TextField(h, {
+                id: h.id('from-time'),
+                label: 'From time',
+                value: form.fromTime,
+                onInput: (value) => FeedChannelMessage.UpdatedSubscriptionFromTime({ value }),
+              }),
+            ],
+            [DocLink(h, EPOCH_MILLIS_DOC_URL, 'Unix ms'), ', or 0 for full history']
+          ),
         h.div.class('md:pt-5').children(
           Kit.Button(h, {
             label: 'Add',
@@ -474,13 +472,12 @@ export const EventsSection = (h: H, state: SubscriptionsState) => {
                 value: active,
               })
               ?.children(EventsTableView(h, Array.take(rows, MAX_RENDERED_ROWS), columns)),
-            rows.length > MAX_RENDERED_ROWS
-              ? h.p
-                  .class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)
-                  .children(
-                    `Showing the first ${MAX_RENDERED_ROWS} of ${rows.length} rows; Copy as JSON includes all of them.`
-                  )
-              : null
+            rows.length > MAX_RENDERED_ROWS &&
+              h.p
+                .class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)
+                .children(
+                  `Showing the first ${MAX_RENDERED_ROWS} of ${rows.length} rows; Copy as JSON includes all of them.`
+                )
           ),
       })
     },

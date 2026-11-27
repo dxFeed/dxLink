@@ -1,6 +1,7 @@
 import { Command, Query } from '@effect/ui'
 import { HtmlFiles } from '@effect/ui/html'
 import { Array, Effect, Option, Schema } from 'effect'
+import { HttpClient } from 'effect/http'
 
 import type { FileRegistry } from '@bufbuild/protobuf'
 
@@ -14,18 +15,20 @@ import { CheckedRequest } from './model'
  * to the Model. The registry is retained before the summary is returned, so by the time
  * the form shows a service the registry can resolve it.
  */
-const publishRegistry = (source: string, registry: FileRegistry) =>
-  Effect.gen(function* () {
-    const services = yield* Effect.try({
-      try: () => Summary.summarizeRegistry(registry),
-      catch: (cause) =>
-        new Descriptors.DescriptorSetError({ message: Descriptors.describeFailure(cause), cause }),
-    })
-    const store = yield* RpcRegistry
-    const registryId = yield* store.add(registry)
-
-    return RpcRequestMessage.SucceededLoadDescriptors({ registryId, source, services })
+const publishRegistry = Effect.fnUntraced(function* (
+  source: string,
+  registry: FileRegistry
+): Effect.fn.Return<RpcRequestMessage, Descriptors.DescriptorSetError, RpcRegistry> {
+  const services = yield* Effect.try({
+    try: () => Summary.summarizeRegistry(registry),
+    catch: (cause) =>
+      new Descriptors.DescriptorSetError({ message: Descriptors.describeFailure(cause), cause }),
   })
+  const store = yield* RpcRegistry
+  const registryId = yield* store.add(registry)
+
+  return RpcRequestMessage.SucceededLoadDescriptors({ registryId, source, services })
+})
 
 /** Fetch a descriptor set from an endpoint and retain its registry. */
 export class LoadDescriptorUrl extends Command.Service<LoadDescriptorUrl>()(
@@ -35,6 +38,7 @@ export class LoadDescriptorUrl extends Command.Service<LoadDescriptorUrl>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const store = yield* RpcRegistry
+      const client = yield* HttpClient.HttpClient
 
       return ({ url }) =>
         Descriptors.fetchDescriptorSet(url).pipe(
@@ -44,7 +48,8 @@ export class LoadDescriptorUrl extends Command.Service<LoadDescriptorUrl>()(
               RpcRequestMessage.FailedLoadDescriptors({ source: url, reason: error.message })
             )
           ),
-          Effect.provideService(RpcRegistry, store)
+          Effect.provideService(RpcRegistry, store),
+          Effect.provideService(HttpClient.HttpClient, client)
         )
     })
   )
@@ -64,35 +69,35 @@ export class LoadDescriptorFile extends Command.Service<LoadDescriptorFile>()(
     Effect.gen(function* () {
       const store = yield* RpcRegistry
 
-      return () =>
-        Effect.gen(function* () {
-          const picked = yield* HtmlFiles.Files.use((files) =>
-            files.pick({ accept: DESCRIPTOR_FILE_TYPES })
-          )
-          const maybeFile = Array.head(picked.files)
-          if (Option.isNone(maybeFile)) {
-            return RpcRequestMessage.CancelledLoadDescriptorFile()
-          }
-          const file = maybeFile.value
-          const source = file.name
+      return Effect.fn('LoadDescriptorFile')(function* () {
+        const picked = yield* HtmlFiles.Files.use((files) =>
+          files.pick({ accept: DESCRIPTOR_FILE_TYPES })
+        )
+        const maybeFile = Array.head(picked.files)
+        if (Option.isNone(maybeFile)) {
+          return RpcRequestMessage.CancelledLoadDescriptorFile()
+        }
+        const file = maybeFile.value
+        const source = file.name
 
-          return yield* HtmlFiles.readAsBytes(file).pipe(
-            Effect.mapError(
-              (error) =>
-                new Descriptors.DescriptorSetError({
-                  message: Descriptors.describeFailure(error.cause),
-                  cause: error.cause,
-                })
-            ),
-            Effect.flatMap(Descriptors.decodeRegistry),
-            Effect.flatMap((registry) => publishRegistry(source, registry)),
-            Effect.catch((error) =>
-              Effect.succeed(
-                RpcRequestMessage.FailedLoadDescriptors({ source, reason: error.message })
-              )
+        return yield* HtmlFiles.readAsBytes(file).pipe(
+          Effect.mapError(
+            (error) =>
+              new Descriptors.DescriptorSetError({
+                message: Descriptors.describeFailure(error.cause),
+                cause: error.cause,
+              })
+          ),
+          Effect.flatMap(Descriptors.decodeRegistry),
+          Effect.flatMap((registry) => publishRegistry(source, registry)),
+          Effect.catch((error) =>
+            Effect.succeed(
+              RpcRequestMessage.FailedLoadDescriptors({ source, reason: error.message })
             )
-          )
-        }).pipe(Effect.provideService(RpcRegistry, store))
+          ),
+          Effect.provideService(RpcRegistry, store)
+        )
+      })
     })
   )
 }
@@ -110,11 +115,7 @@ export const validateRequest = ({
   json,
 }: CheckedRequest): Effect.Effect<Option.Option<string>, string, RpcRegistry> =>
   resolveMethod({ registryId, serviceName, methodLocalName: methodName }).pipe(
-    Effect.map(({ method }) => {
-      const parsed = Descriptors.parseRequest(method.input, json)
-
-      return 'error' in parsed ? Option.some(parsed.error) : Option.none()
-    }),
+    Effect.flatMap(({ method }) => Descriptors.requestError(method.input, json)),
     Effect.mapError((error) => error.message)
   )
 

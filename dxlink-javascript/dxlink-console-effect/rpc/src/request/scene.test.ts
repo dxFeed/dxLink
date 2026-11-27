@@ -6,20 +6,21 @@ import { Effect, Option } from 'effect'
 
 import { ChannelRequestEvents } from '@dxfeed/dxlink-console-effect-core'
 
-import { Descriptors, Summary } from '../domain'
-import { binaryDescriptorSet } from '../domain/descriptors.fixture'
+import { Summary } from '../domain'
+import { registryOf } from '../domain/descriptors.fixture'
 import { REGISTRY_NOT_RETAINED } from '../service'
 import {
   LoadDescriptorUrl,
   RpcConfigCodec,
   RpcRequestMessage,
+  type RpcRequestModel,
+  definitionsOf,
   emptyModel,
-  loadDefinitions,
   makeRpcRequestNoDeps,
   selectService,
 } from './index'
 
-const services = Summary.summarizeRegistry(Descriptors.parseDescriptorSet(binaryDescriptorSet()))
+const services = Summary.summarizeRegistry(registryOf())
 
 const RpcRequest = makeRpcRequestNoDeps({ descriptorSetUrl: '/proto/docs', isUrlLocked: false })
 
@@ -34,7 +35,10 @@ const ORDER_TEMPLATE = JSON.stringify(
 const loaded = { registryId: REGISTRY_ID, source: '/proto/docs', services }
 
 /** The form after its definitions loaded, on the account service. */
-const loadedModel = loadDefinitions(emptyModel('/proto/docs'), loaded)
+const loadedModel: RpcRequestModel = {
+  ...emptyModel('/proto/docs'),
+  maybeDefinitions: Option.some(definitionsOf(loaded)),
+}
 
 /** The loaded form with the order service selected. */
 const orderModel = selectService(loadedModel, 'demo.v1.OrderService')

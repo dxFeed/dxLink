@@ -40,25 +40,25 @@ const withSelection = (
   })
 
 /**
- * Hold a newly loaded descriptor set. It replaces the current selection with its own: its
- * first service and that service's first supported method, as in a fresh dialog.
+ * A newly loaded descriptor set. It replaces the current selection with its own: its first
+ * service and that service's first supported method, as in a fresh dialog.
  */
-export const loadDefinitions = (
-  model: RpcRequestModel,
-  loaded: Readonly<{
-    registryId: number
-    source: string
-    services: ReadonlyArray<Summary.ServiceSummary>
-  }>
-): RpcRequestModel =>
-  UiStruct.evolve(model, {
-    maybeDefinitions: Option.some({
-      ...loaded,
-      maybeSelection: Option.map(Array.head(loaded.services), (service) =>
-        selectionOf(service, Summary.firstSupportedMethod(service))
-      ),
-    }),
-  })
+export const definitionsOf = ({
+  registryId,
+  source,
+  services,
+}: Readonly<{
+  registryId: number
+  source: string
+  services: ReadonlyArray<Summary.ServiceSummary>
+}>): Definitions => ({
+  registryId,
+  source,
+  services,
+  maybeSelection: Option.map(Array.head(services), (service) =>
+    selectionOf(service, Summary.firstSupportedMethod(service))
+  ),
+})
 
 /** Select a service and start on its first method the wire can carry. */
 export const selectService = (model: RpcRequestModel, typeName: string): RpcRequestModel =>

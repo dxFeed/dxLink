@@ -1,6 +1,6 @@
 import { Component, UiStruct } from '@effect/ui'
 import { Html } from '@effect/ui/html'
-import { Layer, Option } from 'effect'
+import { Layer } from 'effect'
 
 import {
   ChannelProps,
@@ -17,7 +17,14 @@ import { type RegistryStore, RpcHandles, RpcRegistry } from '../service'
 import { SendRequest, ValidateSendRequest } from './command'
 import { connect } from './connect'
 import { RpcChannelMessage } from './message'
-import { RpcChannelModel, canSend, isClosed, needsConnection, openingModel } from './model'
+import {
+  RpcChannelModel,
+  canSend,
+  isBidirectional,
+  isClosed,
+  needsConnection,
+  openingModel,
+} from './model'
 import {
   close,
   end,
@@ -34,16 +41,6 @@ export const RPC_LABEL = 'RPC'
 
 export const ICON_SWAP_HORIZONTAL =
   'M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5'
-
-/**
- * The channel when its config cannot be decoded: the console shows a failed card for it,
- * since there is no call to describe.
- */
-export class UndecodableRpcConfig extends Error {
-  constructor() {
-    super('The RPC channel was opened with a config it cannot read.')
-  }
-}
 
 const RpcChannelDef = Html.component({
   name: 'RpcChannel',
@@ -62,13 +59,7 @@ const awaitingSendVerdict = (model: RpcChannelModel): RpcChannelModel =>
  * own.
  */
 export const RpcChannelNoDeps = RpcChannelDef.make({
-  init: ($) =>
-    Option.match(RpcConfigCodec.decode($.props.config), {
-      onNone: () => {
-        throw new UndecodableRpcConfig()
-      },
-      onSome: openingModel,
-    }),
+  init: ($) => openingModel(RpcConfigCodec.decode($.props.config)),
   update: {
     SucceededOpenCall: ($, { sent }) => {
       if (isClosed($.model)) {
@@ -76,7 +67,7 @@ export const RpcChannelNoDeps = RpcChannelDef.make({
       }
       const opened = open($.model, sent)
 
-      return opened.callState === 'Active' && opened.config.isBidirectional
+      return opened.callState === 'Active' && isBidirectional(opened)
         ? $.set(awaitingSendVerdict(opened)).run(
             ValidateSendRequest.make({ channelId: $.props.channelId, json: opened.sendJson })
           )
@@ -129,7 +120,7 @@ export const RpcChannelNoDeps = RpcChannelDef.make({
       needsConnection(model) &&
       channelLive({
         channelId: props.channelId,
-        channel: { channelId: props.channelId, config: model.config },
+        channel: { channelId: props.channelId, maybeConfig: model.maybeConfig },
         connect,
         onDefect: (error) => RpcChannelMessage.FailedChannelConnector({ error }),
       }),

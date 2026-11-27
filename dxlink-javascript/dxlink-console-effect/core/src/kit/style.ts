@@ -130,7 +130,7 @@ export const Button = <M>(
     })
     .disabled(disabled)
     .class(buttonClass(options.variant ?? 'Outline', options.size ?? 'Medium'))
-    .children(options.iconPath === undefined ? null : Icon(h, options.iconPath), options.label)
+    .children(options.iconPath !== undefined && Icon(h, options.iconPath), options.label)
 
   return options.onClick === undefined || disabled ? button : button.on('click', options.onClick)
 }

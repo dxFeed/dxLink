@@ -150,15 +150,8 @@ export const Lifecycle = UiSchema.TaggedEnum({
 export type Lifecycle = typeof Lifecycle.Type
 
 export const FeedChannelModel = Schema.Struct({
-  /**
-   * The id of the channel's card — the address of its live feed. The card is keyed by it, so
-   * it never changes for one channel.
-   */
-  channelId: Schema.String,
-  /** Feed qualification the channel is opened with; empty when the request named none. */
-  feed: Schema.String,
-  /** Feed space the channel is opened with; empty when the request named none. */
-  space: Schema.String,
+  /** What the channel was opened with; `None` when the card's config could not be read. */
+  maybeConfig: Schema.Option(Feed.FeedConfig),
   lifecycle: Lifecycle,
   card: ChannelCard,
   errorLog: ErrorLog,

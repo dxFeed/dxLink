@@ -1,4 +1,4 @@
-import { Array, Option } from 'effect'
+import { Array, Effect, Option } from 'effect'
 
 import { type ConsoleConfig, resolveConsoleConfig } from '@dxfeed/dxlink-console-effect-core'
 
@@ -47,25 +47,26 @@ export const resolveDescriptorSettings = ({
  * the plugin list is known. A list that leaves nothing is ignored altogether, since a console
  * offering no channels is never what anyone meant.
  */
-const keepKnownKinds = (
+const keepKnownKinds = Effect.fnUntraced(function* (
   input: AppConsoleInput,
   registeredKinds: ReadonlyArray<string>
-): AppConsoleInput['core'] =>
-  Option.match(Option.fromNullishOr(input.core.channelKinds), {
-    onNone: () => input.core,
-    onSome: (requested) => {
-      const known = Array.filter(requested, (kind) => Array.contains(registeredKinds, kind))
-      const dropped = Array.filter(requested, (kind) => !Array.contains(registeredKinds, kind))
-      if (Array.isArrayNonEmpty(dropped)) {
-        console.warn(
-          `Console configuration: no channel service provides (${Array.join(dropped, ', ')}); ignoring.`
-        )
-      }
-      const { channelKinds: _requested, ...rest } = input.core
+): Effect.fn.Return<AppConsoleInput['core']> {
+  const maybeRequested = Option.fromNullishOr(input.core.channelKinds)
+  if (Option.isNone(maybeRequested)) {
+    return input.core
+  }
+  const requested = maybeRequested.value
+  const known = Array.filter(requested, (kind) => Array.contains(registeredKinds, kind))
+  const dropped = Array.filter(requested, (kind) => !Array.contains(registeredKinds, kind))
+  if (Array.isArrayNonEmpty(dropped)) {
+    yield* Effect.logWarning(
+      `Console configuration: no channel service provides (${Array.join(dropped, ', ')}); ignoring.`
+    )
+  }
+  const { channelKinds: _requested, ...rest } = input.core
 
-      return Array.isArrayNonEmpty(known) ? { ...rest, channelKinds: known } : rest
-    },
-  })
+  return Array.isArrayNonEmpty(known) ? { ...rest, channelKinds: known } : rest
+})
 
 /**
  * Resolve the console profile this build starts from.
@@ -73,14 +74,15 @@ const keepKnownKinds = (
  * The app layer carries the only build-time choice: a development build points at the shared
  * relay rather than at the page's own origin.
  */
-export const resolveAppConsoleConfig = (
+export const resolveAppConsoleConfig = Effect.fn('resolveAppConsoleConfig')(function* (
   sources: AppConsoleSources,
   registeredKinds: ReadonlyArray<string>,
   location: LocationLike,
   isProduction: boolean
-): ConsoleConfig =>
-  resolveConsoleConfig({
+): Effect.fn.Return<ConsoleConfig> {
+  return resolveConsoleConfig({
     app: { wsUrl: getDefaultWsUrl(location, isProduction) },
-    injected: keepKnownKinds(sources.injected, registeredKinds),
-    search: keepKnownKinds(sources.search, registeredKinds),
+    injected: yield* keepKnownKinds(sources.injected, registeredKinds),
+    search: yield* keepKnownKinds(sources.search, registeredKinds),
   })
+})

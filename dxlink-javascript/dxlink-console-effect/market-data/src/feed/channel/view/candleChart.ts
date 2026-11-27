@@ -3,7 +3,7 @@ import { Html } from '@effect/ui/html'
 import { Schema } from 'effect'
 
 import { Candle } from '../../domain/candles'
-import { describe } from '../../live/failure'
+import { describeCause } from '../../../lib/failure'
 
 const Series = Schema.Struct({ generation: Schema.Finite, candles: Schema.Array(Candle) })
 type Series = typeof Series.Type
@@ -177,14 +177,16 @@ if (typeof customElements !== 'undefined' && !customElements.get(CandleChart.tag
           }
           this.chart.setData({ candles: this.current.candles.map(toChartCandle) })
         } catch (cause) {
-          // NOTE: the first draw runs as the element connects, which can precede the view
-          // listening for `chart-failure`, so the failure is reported a microtask later.
+          // NOTE: a draw runs in the element's own callbacks, where no Effect is running, so a
+          // dxcharts failure is caught here and becomes the element's `chart-failure` event.
+          // The first draw runs as the element connects, which can precede the view
+          // listening for that event, so the failure is reported a microtask later.
           const series = this.current
           queueMicrotask(() => {
             if (this.isConnected && this.current === series) {
               this.dispatchEvent(
                 new CustomEvent('chart-failure', {
-                  detail: { generation: series.generation, reason: describe(cause) },
+                  detail: { generation: series.generation, reason: describeCause(cause) },
                 })
               )
             }

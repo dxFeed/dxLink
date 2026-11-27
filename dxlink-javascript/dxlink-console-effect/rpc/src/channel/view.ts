@@ -1,5 +1,5 @@
 import type { Html } from '@effect/ui/html'
-import { Array, Match } from 'effect'
+import { Array, Match, Option } from 'effect'
 
 import { Kit } from '@dxfeed/dxlink-console-effect-core'
 
@@ -11,6 +11,7 @@ import {
   type RpcChannelModel,
   canDraft,
   canSend,
+  isBidirectional,
   isClosed,
 } from './model'
 
@@ -92,17 +93,19 @@ const noResponseText = (callState: CallState): string =>
 
 /** RPC channel body — one method of a protobuf service, bound to the connection. */
 export const ChannelBody = (h: H, model: RpcChannelModel) =>
-  h.div
-    .class('flex flex-col gap-4')
-    .children(
-      h.div
-        .class('flex flex-wrap gap-1')
-        .children(
-          Kit.Chip(h, model.config.modelLabel, 'Neutral'),
-          Kit.Chip(h, `in: ${model.config.inputTypeName}`, 'Neutral'),
-          Kit.Chip(h, `out: ${model.config.outputTypeName}`, 'Neutral')
-        ),
-      model.config.isBidirectional && !isClosed(model) ? SendRequestBox(h, model) : null,
-      MessageList(h, 'Sent', model.requests, 'Nothing sent yet.'),
-      MessageList(h, 'Received', model.responses, noResponseText(model.callState))
-    )
+  h.div.class('flex flex-col gap-4').children(
+    Option.match(model.maybeConfig, {
+      onNone: () => null,
+      onSome: ({ modelLabel, inputTypeName, outputTypeName }) =>
+        h.div
+          .class('flex flex-wrap gap-1')
+          .children(
+            Kit.Chip(h, modelLabel, 'Neutral'),
+            Kit.Chip(h, `in: ${inputTypeName}`, 'Neutral'),
+            Kit.Chip(h, `out: ${outputTypeName}`, 'Neutral')
+          ),
+    }),
+    isBidirectional(model) && !isClosed(model) && SendRequestBox(h, model),
+    MessageList(h, 'Sent', model.requests, 'Nothing sent yet.'),
+    MessageList(h, 'Received', model.responses, noResponseText(model.callState))
+  )
