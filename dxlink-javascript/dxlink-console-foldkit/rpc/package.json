@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "description": "dxLink console RPC channel on Foldkit: call any method of a protobuf service",
+  "description": "dxLink console RPC channel on Effect UI: call any method of a protobuf service",
   "exports": {
     ".": "./src/index.ts"
   },
@@ -15,19 +15,19 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@effect/platform-browser": "4.1.5",
-    "@foldkit/ui": "0.171.0",
-    "effect": "4.1.5",
-    "foldkit": "0.171.0",
+    "@bufbuild/protobuf": "^2.12.0",
     "@dxfeed/dxlink-api": "workspace:*",
     "@dxfeed/dxlink-console-foldkit-core": "workspace:*",
     "@dxfeed/dxlink-protobuf-es": "workspace:*",
-    "@bufbuild/protobuf": "^2.12.0",
+    "@effect/platform-browser": "4.1.5",
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@859a30f",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@859a30f",
+    "effect": "4.1.5",
     "rxjs": "^7.5.2"
   },
   "devDependencies": {
     "@effect/tsgo": "0.50.0",
-    "@foldkit/oxlint-plugin": "0.15.4",
+    "@effect/vitest": "4.1.5",
     "happy-dom": "^20.14.5",
     "oxlint": "1.85.0",
     "oxlint-tsgolint": "7.0.2003",

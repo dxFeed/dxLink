@@ -1,10 +1,14 @@
-import { Clock, Effect, Predicate, Schema } from 'effect'
+import { Clock, Effect, Schema } from 'effect'
 
-import { ErrorLog, emptyErrorLog, formatLocalTime } from '@dxfeed/dxlink-console-foldkit-core'
+import {
+  ChannelCard,
+  ErrorLog,
+  emptyErrorLog,
+  formatLocalTime,
+  openChannelCard,
+} from '@dxfeed/dxlink-console-foldkit-core'
 
-import { Config, Validation } from '../request'
-
-const CHANNEL_TAG = 'RpcChannel'
+import { Config, Validation } from '../request/model'
 
 /**
  * Where the call stands. `Opening` lasts until the live call reports whether it opened.
@@ -42,10 +46,7 @@ export type MessageEntry = typeof MessageEntry.Type
  */
 export const MAX_MESSAGES = 200
 
-export const Model = Schema.Struct({
-  _tag: Schema.Literal(CHANNEL_TAG),
-  /** The id of the channel's card, which is what the live call is filed under. */
-  channelId: Schema.String,
+export const RpcChannelModel = Schema.Struct({
   config: Config,
   callState: CallState,
   /** Requests sent, newest first. More than one only for a bidirectional method. */
@@ -57,18 +58,12 @@ export const Model = Schema.Struct({
   /** The next request of a bidirectional call, as it is being edited. */
   sendJson: Schema.String,
   sendValidation: Validation,
+  card: ChannelCard,
 })
-export type Model = typeof Model.Type
-
-export const isModel = (value: unknown): value is Model => Predicate.isTagged(value, CHANNEL_TAG)
+export type RpcChannelModel = typeof RpcChannelModel.Type
 
 /** A channel whose call is opening, its send box on the shape of the method's request. */
-export const openingModel = ({
-  channelId,
-  config,
-}: Readonly<{ channelId: string; config: Config }>): Model => ({
-  _tag: CHANNEL_TAG,
-  channelId,
+export const openingModel = (config: Config): RpcChannelModel => ({
   config,
   callState: 'Opening',
   requests: [],
@@ -77,14 +72,18 @@ export const openingModel = ({
   errorLog: emptyErrorLog(),
   sendJson: config.requestTemplate,
   sendValidation: Validation.Pending(),
+  card: openChannelCard(),
 })
 
-export const isClosed = (model: Model): boolean => model.callState === 'Closed'
+export const isClosed = (model: RpcChannelModel): boolean => model.callState === 'Closed'
 
-/** The next request can be edited while the call may still take one. */
-export const canDraft = (model: Model): boolean =>
+/** The call is opening or open, so it needs its live side. */
+export const needsConnection = (model: RpcChannelModel): boolean =>
   model.callState === 'Opening' || model.callState === 'Active'
 
+/** The next request can be edited while the call may still take one. */
+export const canDraft = (model: RpcChannelModel): boolean => needsConnection(model)
+
 /** The next request can be sent: the call is open and the request, as it reads, passed its check. */
-export const canSend = (model: Model): boolean =>
+export const canSend = (model: RpcChannelModel): boolean =>
   model.callState === 'Active' && model.sendValidation._tag === 'Valid'

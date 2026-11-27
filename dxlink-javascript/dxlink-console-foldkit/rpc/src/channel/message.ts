@@ -1,16 +1,18 @@
+import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
-import { defineMessageUnion } from 'foldkit/message'
 
 import { ReportedError } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { StampedJson } from './model'
 
-export const Message = defineMessageUnion({
+export const RpcChannelMessage = UiSchema.TaggedEnum({
   SucceededOpenCall: { sent: StampedJson },
   FailedOpenCall: { error: ReportedError },
   ReceivedResponses: { responses: Schema.Array(StampedJson) },
   EndedCall: {},
   FailedCall: { error: ReportedError },
+  /** The live side itself broke, rather than the call reporting a failure. */
+  FailedChannelConnector: { error: ReportedError },
   UpdatedSendJson: { value: Schema.String },
   SucceededValidateSendRequest: {
     json: Schema.String,
@@ -21,7 +23,10 @@ export const Message = defineMessageUnion({
   ClickedSend: {},
   SucceededSendRequest: { sent: StampedJson },
   FailedSendRequest: { error: ReportedError },
+  ClickedToggleCard: {},
+  ClickedCloseCard: {},
+  ClickedClearCardErrors: {},
+  RequestedOpenCardErrors: {},
+  RequestedCloseCardErrors: {},
 })
-export type Message = typeof Message.Type
-
-export const isMessage = Schema.is(Message)
+export type RpcChannelMessage = typeof RpcChannelMessage.Type

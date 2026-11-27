@@ -1,71 +1,73 @@
-import { Option } from 'effect'
-import { given, message, model, story } from 'foldkit/story'
-import { describe, expect, test } from 'vitest'
+import { Story } from '@effect/ui/testing'
+import { assert, describe, it } from '@effect/vitest'
+import { Effect, Option } from 'effect'
 
-import { Message } from './message'
-import { init, toConfig, update } from './update'
+import { ChannelRequestEvents } from '@dxfeed/dxlink-console-foldkit-core'
 
-const initial = init().model
+import { DomConfigCodec } from '../codec'
+import { DomRequest, DomRequestMessage, toConfig } from './component'
 
 describe('request', () => {
-  test('starts at AAPL on the AGGREGATE source, with the Feed section collapsed', () => {
-    expect(initial).toEqual({
-      _tag: 'DomRequest',
-      symbol: 'AAPL',
-      source: 'AGGREGATE',
-      feed: '',
-      space: '',
-      isFeedSectionOpen: false,
+  it.effect('starts at AAPL on the AGGREGATE source, with the Feed section collapsed', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomRequest, {})
+
+      assert.deepStrictEqual(s.model, {
+        symbol: 'AAPL',
+        source: 'AGGREGATE',
+        feed: '',
+        space: '',
+        isFeedSectionOpen: false,
+      })
     })
-  })
+  )
 
-  test('the config is the trimmed form', () => {
-    story(
-      update,
-      given(initial),
-      message(Message.UpdatedSymbol({ value: ' MSFT ' })),
-      message(Message.UpdatedSource({ value: ' ntv ' })),
-      message(Message.UpdatedFeed({ value: ' feed ' })),
-      message(Message.UpdatedSpace({ value: ' space ' })),
-      model((next) => {
-        expect(toConfig(next)).toEqual(
-          Option.some({
-            symbol: 'MSFT',
-            source: 'ntv',
-            feed: 'feed',
-            space: 'space',
-          })
-        )
-      })
-    )
-  })
+  it.effect('the config is the trimmed form, and opening emits it encoded', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomRequest, {})
+      s.send(DomRequestMessage.UpdatedSymbol({ value: ' MSFT ' }))
+        .send(DomRequestMessage.UpdatedSource({ value: ' ntv ' }))
+        .send(DomRequestMessage.UpdatedFeed({ value: ' feed ' }))
+        .send(DomRequestMessage.UpdatedSpace({ value: ' space ' }))
 
-  test('a blank symbol cannot open a channel', () => {
-    story(
-      update,
-      given(initial),
-      message(Message.UpdatedSymbol({ value: '   ' })),
-      model((next) => {
-        expect(toConfig(next)).toEqual(Option.none())
-      })
-    )
-  })
+      const config = { symbol: 'MSFT', source: 'ntv', feed: 'feed', space: 'space' }
+      assert.deepStrictEqual(toConfig(s.model), Option.some(config))
 
-  test('the Feed section opens and collapses without touching what was typed', () => {
-    story(
-      update,
-      given(initial),
-      message(Message.UpdatedFeed({ value: 'delayed' })),
-      message(Message.ToggledFeedSection({ isOpen: true })),
-      model((next) => {
-        expect(next.isFeedSectionOpen).toBe(true)
-        expect(next.feed).toBe('delayed')
-      }),
-      message(Message.ToggledFeedSection({ isOpen: false })),
-      model((next) => {
-        expect(next.isFeedSectionOpen).toBe(false)
-        expect(next.feed).toBe('delayed')
-      })
-    )
-  })
+      s.send(DomRequestMessage.ClickedOpenChannel()).emitted(
+        ChannelRequestEvents.RequestedOpen({ config: DomConfigCodec.encode(config) })
+      )
+    })
+  )
+
+  it.effect('a blank symbol cannot open a channel', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomRequest, {})
+      s.send(DomRequestMessage.UpdatedSymbol({ value: '   ' }))
+
+      assert.deepStrictEqual(toConfig(s.model), Option.none())
+      s.send(DomRequestMessage.ClickedOpenChannel())
+    })
+  )
+
+  it.effect('cancelling asks the console to close the dialog', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomRequest, {})
+      s.send(DomRequestMessage.ClickedCancel()).emitted(ChannelRequestEvents.RequestedCancel())
+    })
+  )
+
+  it.effect('the Feed section opens and collapses without touching what was typed', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomRequest, {})
+      s.send(DomRequestMessage.UpdatedFeed({ value: 'delayed' })).send(
+        DomRequestMessage.ToggledFeedSection({ open: true })
+      )
+      assert.isTrue(s.model.isFeedSectionOpen)
+      assert.strictEqual(s.model.feed, 'delayed')
+
+      s.send(DomRequestMessage.ToggledFeedSection({ open: false }))
+      assert.isFalse(s.model.isFeedSectionOpen)
+      assert.strictEqual(s.model.feed, 'delayed')
+    })
+  )
 })

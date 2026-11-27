@@ -1,11 +1,7 @@
 import { Array, Context, Data, Effect, Layer, MutableRef, Option, pipe } from 'effect'
 
 import type { DescMethod, DescService, FileRegistry, Message } from '@bufbuild/protobuf'
-import {
-  type ChannelHandles,
-  type DxLinkClientService,
-  makeChannelHandles,
-} from '@dxfeed/dxlink-console-foldkit-core'
+import { type ChannelHandles, makeChannelHandles } from '@dxfeed/dxlink-console-foldkit-core'
 
 /**
  * How many registries the store keeps addressable. The request form refers to the one it
@@ -34,9 +30,19 @@ export type RegistryStore = Readonly<{
   get: (registryId: number) => Effect.Effect<Option.Option<FileRegistry>>
 }>
 
+/**
+ * The registry store, as the request form and the channels both reach it.
+ *
+ * The form that loads a descriptor set and the channel that calls a method of it live under
+ * different parents, so one store is made per plugin and handed to both with {@link layerOf}:
+ * a Layer built by each of them would give each a store of its own.
+ */
 export class RpcRegistry extends Context.Service<RpcRegistry, RegistryStore>()(
   '@dxfeed/dxlink-console-foldkit-rpc/RpcRegistry'
-) {}
+) {
+  static readonly layerOf = (store: RegistryStore): Layer.Layer<RpcRegistry> =>
+    Layer.succeed(RpcRegistry, store)
+}
 
 type RetainedRegistry = Readonly<{ registryId: number; registry: FileRegistry }>
 
@@ -131,18 +137,15 @@ export type CallHandle = Readonly<{
   stop: () => void
 }>
 
+/**
+ * The live calls of a session's RPC channels, by channel id. Provided by the Channel
+ * component, so it is built once per session and released with it.
+ */
 export class RpcHandles extends Context.Service<RpcHandles, ChannelHandles<CallHandle>>()(
   '@dxfeed/dxlink-console-foldkit-rpc/RpcHandles'
-) {}
-
-/** Everything the RPC plugin's Commands and its channels' live side require. */
-export type RpcServices = RpcRegistry | RpcHandles | DxLinkClientService
-
-/**
- * The plugin's app-lifetime services, for the runtime's `resources`. The dxLink client is
- * not among them: the console provides that for as long as a session is open.
- */
-export const rpcLayer: Layer.Layer<RpcRegistry | RpcHandles> = Layer.mergeAll(
-  Layer.sync(RpcRegistry, makeRegistryStore),
-  Layer.effect(RpcHandles, makeChannelHandles<CallHandle>())
-)
+) {
+  static readonly layer: Layer.Layer<RpcHandles> = Layer.effect(
+    RpcHandles,
+    makeChannelHandles<CallHandle>()
+  )
+}

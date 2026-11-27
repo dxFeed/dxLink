@@ -1,4 +1,3 @@
-import { foldkit } from '@foldkit/vite-plugin'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
@@ -13,7 +12,7 @@ export default defineConfig({
   build: {
     outDir: './build',
   },
-  plugins: [tailwindcss(), foldkit()],
+  plugins: [tailwindcss()],
   optimizeDeps: {
     entries: ['src/entry.ts'],
   },

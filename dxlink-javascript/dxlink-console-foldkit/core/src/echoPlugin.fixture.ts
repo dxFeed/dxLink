@@ -1,75 +1,162 @@
+import { UiSchema } from '@effect/ui'
+import { Html } from '@effect/ui/html'
 import { Effect, Option, Schema } from 'effect'
-import { Submodel } from 'foldkit'
-import { defineMessageUnion } from 'foldkit/message'
 
-import { defineChannelPlugin } from './channel/plugin'
-import { ErrorLog, clearErrors, emptyErrorLog } from './domain/error'
+import {
+  ChannelCard,
+  closeChannelCard,
+  openChannelCard,
+  toggleChannelCard,
+  withChannelErrorList,
+} from './channel/card'
+import { channelLive } from './channel/live'
+import {
+  type ChannelConnect,
+  ChannelProps,
+  ChannelRequestEvents,
+  defineChannelPlugin,
+  makeChannelConfig,
+} from './channel/plugin'
+import { ErrorLog, ReportedError, clearErrors, emptyErrorLog, prependError } from './domain/error'
+import { ChannelCard as ChannelCardView, RequestForm } from './kit/card'
+import { TextField } from './kit/fields'
 
-/**
+/*
  * A channel service with no dxLink behind it: its request is one text field and its channel
- * echoes that text. It stands in for a real plugin wherever the console itself is under test.
- * Nothing reports into its error log: a test that needs channel errors puts them in the Model.
+ * echoes that text. It stands in for a real plugin wherever the console itself is under test,
+ * and shows the whole plugin contract in one file.
  */
-const EchoRequest = Schema.Struct({ text: Schema.String })
-type EchoRequest = typeof EchoRequest.Type
 
-const EchoChannel = Schema.Struct({
-  channelId: Schema.String,
+export const EchoConfig = Schema.Struct({ text: Schema.String })
+export type EchoConfig = typeof EchoConfig.Type
+
+export const EchoConfigCodec = makeChannelConfig(EchoConfig)
+
+export const EchoRequestMessage = UiSchema.TaggedEnum({
+  UpdatedText: { value: Schema.String },
+  ClickedOpenChannel: {},
+  ClickedCancel: {},
+})
+
+export const EchoRequest = Html.component({
+  name: 'EchoRequest',
+  model: Schema.Struct({ text: Schema.String }),
+  message: EchoRequestMessage,
+  events: ChannelRequestEvents,
+}).make({
+  init: () => ({ text: '' }),
+  update: {
+    UpdatedText: ($, { value }) => $.evolve({ text: value }),
+    ClickedOpenChannel: ($) =>
+      $.emit(
+        ChannelRequestEvents.RequestedOpen({
+          config: EchoConfigCodec.encode({ text: $.model.text.trim() }),
+        })
+      ),
+    ClickedCancel: ($) => $.emit(ChannelRequestEvents.RequestedCancel()),
+  },
+  view: (h, model) =>
+    RequestForm(h, {
+      onOpen: Option.liftPredicate(
+        EchoRequestMessage.ClickedOpenChannel(),
+        () => model.text.trim() !== ''
+      ),
+      onCancel: EchoRequestMessage.ClickedCancel(),
+      children: [
+        TextField(h, {
+          id: h.id('text'),
+          label: 'Text',
+          value: model.text,
+          onInput: (value) => EchoRequestMessage.UpdatedText({ value }),
+        }),
+      ],
+    }),
+})
+
+export const EchoChannelMessage = UiSchema.TaggedEnum({
+  UpdatedText: { value: Schema.String },
+  FailedConnector: { error: ReportedError },
+  ClickedToggleCard: {},
+  ClickedCloseCard: {},
+  ClickedClearCardErrors: {},
+  RequestedOpenCardErrors: {},
+  RequestedCloseCardErrors: {},
+})
+export type EchoChannelMessage = typeof EchoChannelMessage.Type
+
+export const EchoChannelModel = Schema.Struct({
   text: Schema.String,
-  isClosed: Schema.Boolean,
+  card: ChannelCard,
   errorLog: ErrorLog,
 })
-type EchoChannel = typeof EchoChannel.Type
+export type EchoChannelModel = typeof EchoChannelModel.Type
 
-export const EchoMessage = defineMessageUnion({
-  UpdatedText: { value: Schema.String },
+/** The live side of an echo channel: nothing to open, so it ends at once. */
+export const connectEcho: ChannelConnect<EchoChannelModel, EchoChannelMessage> = () => Effect.void
+
+export const ECHO_ICON = 'M4 6h16M4 12h16M4 18h16'
+
+export const EchoChannel = Html.component({
+  name: 'EchoChannel',
+  props: ChannelProps,
+  model: EchoChannelModel,
+  message: EchoChannelMessage,
+}).make({
+  init: ($) => ({
+    text: Option.match(EchoConfigCodec.decode($.props.config), {
+      onNone: () => '',
+      onSome: (config) => config.text,
+    }),
+    card: openChannelCard(),
+    errorLog: emptyErrorLog(),
+  }),
+  update: {
+    UpdatedText: ($, { value }) => $.evolve({ text: value }),
+    FailedConnector: ($, { error }) =>
+      $.evolve({ card: closeChannelCard, errorLog: (log) => prependError(log, error) }),
+    ClickedToggleCard: ($) => $.evolve({ card: toggleChannelCard }),
+    ClickedCloseCard: ($) => $.evolve({ card: closeChannelCard }),
+    ClickedClearCardErrors: ($) =>
+      $.evolve({ card: withChannelErrorList(false), errorLog: clearErrors }),
+    RequestedOpenCardErrors: ($) => $.evolve({ card: withChannelErrorList(true) }),
+    RequestedCloseCardErrors: ($) => $.evolve({ card: withChannelErrorList(false) }),
+  },
+  subscriptions: ({ model, props }) => [
+    model.card._tag === 'Open' &&
+      channelLive({
+        channelId: props.channelId,
+        channel: model,
+        connect: connectEcho,
+        onDefect: (error) => EchoChannelMessage.FailedConnector({ error }),
+      }),
+  ],
+  view: (h, model) =>
+    ChannelCardView(h, {
+      channelId: h.props.channelId,
+      label: 'Echo',
+      iconPath: ECHO_ICON,
+      card: model.card,
+      summary: {
+        subtitle: model.text,
+        maybeStatus: Option.none(),
+        maybeChannelId: Option.none(),
+        parameters: {},
+        errors: model.errorLog.errors,
+      },
+      onToggle: EchoChannelMessage.ClickedToggleCard(),
+      onClose: EchoChannelMessage.ClickedCloseCard(),
+      onClearErrors: EchoChannelMessage.ClickedClearCardErrors(),
+      onRequestedOpenErrors: EchoChannelMessage.RequestedOpenCardErrors(),
+      onRequestedCloseErrors: EchoChannelMessage.RequestedCloseCardErrors(),
+      children: [h.p.children(`echo: ${model.text}`)],
+    }),
 })
-export type EchoMessage = typeof EchoMessage.Type
 
-export const echoPlugin = defineChannelPlugin<
-  EchoRequest,
-  EchoMessage,
-  string,
-  EchoChannel,
-  EchoMessage
->({
+export const echoPlugin = defineChannelPlugin({
   kind: 'echo',
   label: 'Echo',
-  iconPath: '',
+  iconPath: ECHO_ICON,
   dialogTitle: 'New Echo channel',
-  request: {
-    init: () => ({ model: { text: '' } }),
-    update: (_request, echoMessage) => ({
-      model: { text: echoMessage.value },
-    }),
-    view: Submodel.defineView<EchoRequest, EchoMessage>((_request, h) => h.div([])),
-    toConfig: (request) => Option.liftPredicate(request.text.trim(), (text) => text !== ''),
-    Model: EchoRequest,
-    Message: EchoMessage,
-    isModel: Schema.is(EchoRequest),
-    isMessage: Schema.is(EchoMessage),
-  },
-  channel: {
-    init: ({ channelId, config }) => ({
-      model: { channelId, text: config, isClosed: false, errorLog: emptyErrorLog() },
-    }),
-    update: (channel, echoMessage) => ({
-      model: { ...channel, text: echoMessage.value },
-    }),
-    view: Submodel.defineView<EchoChannel, EchoMessage>((_channel, h) => h.div([])),
-    summarize: (channel) => ({
-      subtitle: channel.text,
-      maybeStatus: Option.none(),
-      maybeChannelId: Option.none(),
-      parameters: {},
-      errors: channel.errorLog.errors,
-    }),
-    close: (channel) => ({ ...channel, isClosed: true }),
-    connect: () => Effect.void,
-    clearErrors: (channel) => ({ ...channel, errorLog: clearErrors(channel.errorLog) }),
-    Model: EchoChannel,
-    Message: EchoMessage,
-    isModel: Schema.is(EchoChannel),
-    isMessage: Schema.is(EchoMessage),
-  },
+  Request: EchoRequest,
+  Channel: EchoChannel,
 })

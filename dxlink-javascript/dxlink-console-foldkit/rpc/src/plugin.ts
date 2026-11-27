@@ -1,11 +1,8 @@
-import {
-  type RegisteredChannelPlugin,
-  defineChannelPlugin,
-} from '@dxfeed/dxlink-console-foldkit-core'
+import { type ChannelPlugin, defineChannelPlugin } from '@dxfeed/dxlink-console-foldkit-core'
 
-import * as Channel from './channel'
-import * as Request from './request'
-import type { RpcServices } from './service'
+import { ICON_SWAP_HORIZONTAL, RPC_LABEL, makeRpcChannel } from './channel/component'
+import { makeRpcRequest } from './request/component'
+import { makeRegistryStore } from './service'
 
 export type RpcChannelPluginOptions = Readonly<{
   /**
@@ -24,56 +21,27 @@ export type RpcChannelPluginOptions = Readonly<{
   locked?: boolean
 }>
 
-const ICON_SWAP_HORIZONTAL =
-  'M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5'
+/**
+ * The RPC service: call a method from a protobuf descriptor set.
+ *
+ * Each call makes the plugin's own registry store, which its request form loads descriptor
+ * sets into and its channels resolve methods from, for as long as the plugin is registered.
+ */
+export const rpcChannelPlugin = (options: RpcChannelPluginOptions = {}): ChannelPlugin => {
+  const store = makeRegistryStore()
 
-/** The RPC service: call a method from a protobuf descriptor set. */
-export const rpcChannelPlugin = (
-  options: RpcChannelPluginOptions = {}
-): RegisteredChannelPlugin<RpcServices> => {
-  const requestOptions: Request.RequestOptions = {
-    descriptorSetUrl: options.descriptorSetUrl ?? '',
-    isUrlLocked: options.locked ?? false,
-  }
-
-  return defineChannelPlugin<
-    Request.Model,
-    Request.Message,
-    Request.Config,
-    Channel.Model,
-    Channel.Message,
-    RpcServices
-  >({
+  return defineChannelPlugin({
     kind: 'rpc',
-    label: 'RPC',
+    label: RPC_LABEL,
     iconPath: ICON_SWAP_HORIZONTAL,
     dialogTitle: 'New RPC channel',
     // NOTE: a service picker, a method picker, generated fields and a JSON editor; the other
     // services' forms are a handful of fields.
     dialogWidth: 'Wide',
-    request: {
-      init: Request.makeInit(requestOptions),
-      update: Request.makeUpdate(requestOptions),
-      view: Request.makeView(requestOptions),
-      toConfig: Request.toConfig,
-      Model: Request.Model,
-      Message: Request.Message,
-      isModel: Request.isModel,
-      isMessage: Request.isMessage,
-    },
-    channel: {
-      init: Channel.init,
-      update: Channel.update,
-      view: Channel.view,
-      summarize: Channel.summarize,
-      close: Channel.close,
-      needsConnection: (model) => model.callState === 'Opening' || model.callState === 'Active',
-      connect: Channel.connect,
-      Model: Channel.Model,
-      Message: Channel.Message,
-      clearErrors: Channel.clearErrors,
-      isModel: Channel.isModel,
-      isMessage: Channel.isMessage,
-    },
+    Request: makeRpcRequest(
+      { descriptorSetUrl: options.descriptorSetUrl ?? '', isUrlLocked: options.locked ?? false },
+      store
+    ),
+    Channel: makeRpcChannel(store),
   })
 }

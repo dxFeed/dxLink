@@ -1,10 +1,11 @@
-import { Array, Effect } from 'effect'
-import { Runtime } from 'foldkit'
+import { BrowserHost } from '@effect/ui/html'
+import { Array, Effect, Layer, Option } from 'effect'
 
-import { channelsLayer, createAppChannels } from './channels'
+import { createAppChannels } from './channels'
 import { resolveAppConsoleConfig, resolveDescriptorSettings } from './consoleConfig'
 import { readInjectedConfig, readSearchConfig } from './consoleConfigSources'
-import { Flags, makeApp, makeFlags } from './main'
+import { makeApp } from './main'
+import { type ThemeMode, loadThemeMode } from './theme'
 
 /**
  * Everything the page itself can tell the console, read once at boot. This is the only place
@@ -12,8 +13,8 @@ import { Flags, makeApp, makeFlags } from './main'
  * data, which is what lets a host with its own answers pass them in and reach for nothing.
  *
  * The sources decide two things. Which plugins exist, and with what options, is composition
- * and is settled here; the configuration profile is the first Model's outside data and
- * reaches `init` as Flags.
+ * and is settled here; the configuration profile is the console's outside data and reaches it
+ * as props.
  */
 const sources = {
   injected: readInjectedConfig(window),
@@ -22,32 +23,33 @@ const sources = {
 
 const channels = createAppChannels(resolveDescriptorSettings(sources))
 
-const app = makeApp(channels)
+const { App } = makeApp(channels)
 
-const flags = makeFlags(
-  Effect.sync(() =>
-    resolveAppConsoleConfig(
-      sources,
-      Array.map(channels, (plugin) => plugin.kind),
-      window.location,
-      import.meta.env.PROD
-    )
+const props = Effect.gen(function* () {
+  const maybeThemeMode = yield* loadThemeMode
+  const config = resolveAppConsoleConfig(
+    sources,
+    Array.map(channels, (plugin) => plugin.kind),
+    window.location,
+    import.meta.env.PROD
   )
-)
 
-const application = Runtime.makeApplication({
-  Model: app.Model,
-  Flags,
-  init: app.init,
-  update: app.update,
-  view: app.view,
-  subscriptions: app.subscriptions,
-  managedResources: app.managedResources,
-  resources: channelsLayer,
-  container: document.getElementById('root'),
-  devTools: {
-    Message: app.Message,
-  },
+  return { config, initialThemeMode: Option.getOrElse(maybeThemeMode, (): ThemeMode => 'System') }
 })
 
-Runtime.run(application, { flags })
+/** The inspector, in development only; its module stays out of the production bundle. */
+const devTools = import.meta.env.DEV
+  ? Layer.unwrap(
+      Effect.promise(() => import('@effect/ui-devtools')).pipe(
+        Effect.map(({ DevTools }) => DevTools.layer({ position: 'BottomRight' }))
+      )
+    )
+  : Layer.empty
+
+const root = Option.getOrThrow(Option.fromNullishOr(document.getElementById('root')))
+
+const Main = Layer.unwrap(
+  Effect.map(props, (appProps) => BrowserHost.mount(App, appProps, root))
+).pipe(Layer.provideMerge(devTools))
+
+Layer.launch(Main).pipe(Effect.runFork)

@@ -1,13 +1,10 @@
+import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
-import { defineTaggedUnion } from 'foldkit/schema'
 
 import { DXLinkAuthState, DXLinkConnectionState } from '@dxfeed/dxlink-api'
-import { Dialog, Popover } from '@foldkit/ui'
 
-import * as ErasedChannel from './channel/erasedChannel'
-import * as ErasedRequest from './channel/erasedRequest'
 import { ConsoleConfig } from './domain/config'
-import { ErrorLog } from './domain/error'
+import { ErrorLog, ReportedError } from './domain/error'
 
 export const ConnectionState = Schema.Enum(DXLinkConnectionState)
 export const AuthState = Schema.Enum(DXLinkAuthState)
@@ -45,12 +42,12 @@ export type ClientStatus = typeof ClientStatus.Type
  * One client, from the Connect that created it to the Disconnect — or the next Connect —
  * that ends it. Reconnecting keeps the session: the same client re-opens its own channels.
  *
- * `sessionId` is what makes two sessions with identical parameters different, so connecting
- * again always builds a fresh client.
+ * `sessionId` keys the `Session` component that owns the client, so connecting again always
+ * mounts a fresh `Session` and with it a fresh client, even with identical parameters.
  */
-export const Session = defineTaggedUnion({
+export const Session = UiSchema.TaggedEnum({
   Idle: {},
-  /** The client is being built; nothing is listening to it yet. */
+  /** The client is being built; it has not reported a status yet. */
   Opening: { sessionId: Schema.Finite, params: ClientParams },
   Open: {
     sessionId: Schema.Finite,
@@ -83,57 +80,67 @@ export const ConnectionForm = Schema.Struct({
 export type ConnectionForm = typeof ConnectionForm.Type
 
 /**
- * What the user did with a channel's card.
+ * One channel card, as the console lists it.
  *
- * Closing is terminal: the card stays as a header-only record and cannot be reopened, so a
- * closed card has no expansion to remember. A collapsed card keeps its body, hidden.
- */
-export const ChannelCard = defineTaggedUnion({
-  Open: {
-    isExpanded: Schema.Boolean,
-    /** The card's error list. Its id is derived from the card's id, so it is unique on the page. */
-    errorPopover: Popover.Model,
-  },
-  Closed: {},
-})
-export type ChannelCard = typeof ChannelCard.Type
-
-/** Identity and initial plugin state published when a card needs live work. */
-export const OpenChannel = Schema.Struct({
-  id: Schema.String,
-  kind: Schema.String,
-  model: ErasedChannel.Model,
-})
-export type OpenChannel = typeof OpenChannel.Type
-
-/**
- * One channel card.
- *
- * `model` is opaque: it was produced by the plugin named by `kind` and is only ever handed
- * back to that same plugin, so the channels area never needs to know what is in it — which
- * is what keeps every service's types, and dependencies, out of core.
+ * `config` is the plugin's own config, encoded as JSON by the plugin's Request and decoded by
+ * its Channel: core never looks inside it, which keeps every service's types out of core.
  */
 export const ChannelEntry = Schema.Struct({
-  ...OpenChannel.fields,
-  card: ChannelCard,
+  id: Schema.String,
+  kind: Schema.String,
+  config: Schema.Json,
 })
 export type ChannelEntry = typeof ChannelEntry.Type
 
-export const Model = Schema.Struct({
-  config: ConsoleConfig,
+/**
+ * The configuration profile the console is mounted with. The connection form is seeded from
+ * it once, when the console mounts; the pinned fields and the offered channel kinds are read
+ * from it on every render.
+ */
+export const ConsoleProps = Schema.Struct({ config: ConsoleConfig })
+export type ConsoleProps = typeof ConsoleProps.Type
+
+export const ConsoleModel = Schema.Struct({
   form: ConnectionForm,
   session: Session,
   lastSessionId: Schema.Finite,
+  /** The connection's errors. */
   errorLog: ErrorLog,
-  /** The connection's error list. */
-  errorPopover: Popover.Model,
+  isErrorListOpen: Schema.Boolean,
   authToken: Schema.Redacted(Schema.String),
-  channels: Schema.Array(ChannelEntry),
+  /** The channel cards of the current session, in the order they were opened. */
+  cards: Schema.Array(ChannelEntry),
   nextChannelId: Schema.Finite,
-  /** One request per registered plugin, keyed by kind. Opaque for the same reason as a channel. */
-  requests: Schema.Record(Schema.String, ErasedRequest.Model),
-  /** The plugin whose request the dialog is showing. */
+  /** The plugin whose request the dialog shows, kept while the dialog closes. */
   maybeRequestKind: Schema.Option(Schema.String),
-  requestDialog: Dialog.Model,
+  isRequestDialogOpen: Schema.Boolean,
 })
-export type Model = typeof Model.Type
+export type ConsoleModel = typeof ConsoleModel.Type
+
+export const ConsoleMessage = UiSchema.TaggedEnum({
+  UpdatedConnectionField: { field: ConnectionField, value: Schema.String },
+  ClickedConnect: {},
+  ClickedReconnect: {},
+  ClickedDisconnect: {},
+  SucceededReconnectClient: {},
+  FailedReconnectClient: { error: ReportedError },
+  ChangedSessionStatus: { status: ClientStatus },
+  ChangedSessionAuth: { auth: AuthState },
+  ReportedSessionError: { error: ReportedError },
+  FailedOpenSession: { reason: Schema.String },
+  FailedSessionChannel: { channelId: Schema.String, reason: Schema.String },
+  FailedSession: { reason: Schema.String },
+  CompletedStampError: { error: ReportedError },
+  RequestedOpenConnectionErrors: {},
+  RequestedCloseConnectionErrors: {},
+  ClickedClearConnectionErrors: {},
+  UpdatedAuthToken: { value: Schema.Redacted(Schema.String) },
+  SubmittedAuthToken: {},
+  SucceededSetAuthToken: {},
+  FailedSetAuthToken: { error: ReportedError },
+  ClickedAddChannel: { kind: Schema.String },
+  RequestedCloseRequestDialog: {},
+  RequestedOpenChannel: { kind: Schema.String, config: Schema.Json },
+  RequestedCancelChannelRequest: {},
+})
+export type ConsoleMessage = typeof ConsoleMessage.Type

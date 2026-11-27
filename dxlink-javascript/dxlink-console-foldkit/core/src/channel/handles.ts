@@ -9,8 +9,20 @@ import { Effect, MutableHashMap, type Option } from 'effect'
  * closes it; a Command looks it up with `get` to act on it, and finds `None` when the channel
  * is not connected.
  *
- * A plugin builds one of these in an app-lifetime Layer (the runtime's `resources`), so
- * `connect` and every Command see the same instance.
+ * A plugin declares a service for it and provides its Layer on its Channel component, together
+ * with its Commands:
+ *
+ * ```ts
+ * class DomHandles extends Context.Service<DomHandles, ChannelHandles<DomHandle>>()('DomHandles') {
+ *   static readonly layer = Layer.effect(DomHandles, makeChannelHandles<DomHandle>())
+ * }
+ * export const DomChannel = DomChannelNoDeps.pipe(
+ *   Component.provide(ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandles.layer)))
+ * )
+ * ```
+ *
+ * A Layer value is built once per session and shared by the plugin's channels in it, so the
+ * live side and every Command see the same instance.
  */
 export type ChannelHandles<Handle> = Readonly<{
   put: (channelId: string, handle: Handle) => Effect.Effect<void>

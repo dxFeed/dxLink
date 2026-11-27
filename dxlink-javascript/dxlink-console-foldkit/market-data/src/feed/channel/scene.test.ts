@@ -1,28 +1,14 @@
-import { candleSeries } from './candles.fixture'
-import { Option } from 'effect'
-import {
-  Command,
-  CustomElement,
-  Mount,
-  Subscription,
-  all,
-  click,
-  expect,
-  expectAll,
-  given,
-  keydown,
-  label,
-  nth,
-  role,
-  scene,
-  text,
-  type,
-} from 'foldkit/scene'
-import { describe, test } from 'vitest'
+import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { Locator } from '@effect/ui/testing'
+import { Combobox, RadioGroup, Select, Tabs } from '@effect/ui-kit'
+import { assert, describe, it } from '@effect/vitest'
+import { Effect, Option } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
-import { Combobox, Listbox, RadioGroup, Tabs } from '@foldkit/ui'
 
+import { Feed } from '../domain'
+import { FeedConfigCodec } from '../request/model'
+import { candleSeries } from './candles.fixture'
 import {
   AddSubscription,
   ConfigureFeed,
@@ -30,32 +16,40 @@ import {
   RemoveSubscription,
   SetCandleSubscription,
 } from './command'
-import { Feed } from '../domain'
-import { Message } from './message'
-import { init, update } from './update'
-import { view } from './view'
+import { FeedChannelNoDeps } from './component'
+import { FeedChannelMessage } from './message'
 import { CandleChart } from './view/candleChart'
 
-const succeededOpen = Message.SucceededOpenChannel({
+const subscriptionsProps = {
+  channelId: '1',
+  config: FeedConfigCodec.encode({ view: 'Subscriptions', feed: '', space: '' }),
+}
+
+const chartProps = {
+  channelId: '2',
+  config: FeedConfigCodec.encode({ view: 'Chart', feed: '', space: '' }),
+}
+
+const succeededOpen = FeedChannelMessage.SucceededOpenChannel({
   channelState: DXLinkChannelState.OPENED,
   protocolChannelId: 7,
   parameters: { contract: 'AUTO' },
 })
 
-const openingSubscriptionsModel = init({
-  channelId: '1',
-  config: { view: 'Subscriptions', feed: '', space: '' },
-}).model
-
-const openingChartModel = init({
-  channelId: '2',
-  config: { view: 'Chart', feed: '', space: '' },
-}).model
-
-const subscriptionsModel = update(openingSubscriptionsModel, succeededOpen).model
-const chartModel = update(openingChartModel, succeededOpen).model
-
 const failure = (message: string) => ({ type: 'CONSOLE', message, time: '10:00' })
+
+/** A FEED channel scene, with the channel opened unless `opened` is false. */
+const channelScene = (props: typeof subscriptionsProps, opened = true) =>
+  Effect.map(HtmlScene.make(FeedChannelNoDeps, props), (s) =>
+    opened ? s.subscription(live(props), succeededOpen) : s
+  )
+
+const live = (props: typeof subscriptionsProps) => `live:"${props.channelId}"`
+
+const report = (message: FeedChannelMessage) => (s: ChannelScene) =>
+  s.subscription(live(subscriptionsProps), message)
+
+type ChannelScene = Effect.Success<ReturnType<typeof channelScene>>
 
 const quoteAapl = Feed.FeedSubscription.Regular({ type: 'Quote', symbol: 'AAPL' })
 
@@ -67,672 +61,750 @@ const quote = (bidPrice: number) => ({
   sequence: 9,
 })
 
-const resolveFocusOption = Command.resolve(
-  RadioGroup.FocusOption,
-  RadioGroup.Message.CompletedFocusOption()
-)
-
-const suggestionButton: readonly [typeof Combobox.AttachComboboxPreventBlur, Combobox.Message] = [
-  Combobox.AttachComboboxPreventBlur,
-  Combobox.Message.CompletedAttachComboboxPreventBlur(),
-]
-
-/**
- * Every suggestion field renders a toggle button that carries a Mount of its own. An opened
- * subscriptions channel shows two from its first frame: the form's event type and the event
- * type of the configuration's first row.
- */
-const acknowledgeSuggestionButtons = Mount.resolveAll(suggestionButton, suggestionButton)
-
-/** One more suggestion field appeared: the order source, or the event type of an added row. */
-const acknowledgeSuggestionButton = Mount.resolve(...suggestionButton)
-
-const resolveSuggestionsOpened = Mount.resolveAll(
-  [Combobox.AnchorCombobox, Combobox.Message.CompletedAnchorCombobox()],
-  [Combobox.PortalComboboxBackdrop, Combobox.Message.CompletedPortalComboboxBackdrop()]
-)
-
-const resolveSuggestionPicked = Command.resolve(
-  Combobox.FocusInput,
-  Combobox.Message.CompletedFocusInput()
-)
-
-// NOTE: built per use: an `expectEnded` step consumes its matchers when it runs, so one step
-// shared between scenes acknowledges nothing the second time.
-const expectSuggestionsEnded = () =>
-  Mount.expectEnded(Combobox.AnchorCombobox, Combobox.PortalComboboxBackdrop)
-
-const rowEventType = (index: number) => nth(all.label('Event type'), index)
-
-const resolveFocusTab = Command.resolve(Tabs.FocusTab, Tabs.Message.CompletedFocusTab())
-
 const trade = (price: number) => ({ eventType: 'Trade', eventSymbol: 'AAPL', price })
 
-const columnHeaders = all.role('columnheader')
+const received = (events: ReadonlyArray<Feed.FeedEvent>) =>
+  FeedChannelMessage.ReceivedEvents({ events })
+
+const symbol = HtmlLocator.label('Symbol')
+const orderSource = HtmlLocator.role('combobox', { name: 'Order source' })
+const eventTypes = HtmlLocator.role('combobox', { name: 'Event type' })
+const addButton = HtmlLocator.role('button', { name: 'Add' })
+const options = HtmlLocator.role('option')
+const removeButtons = HtmlLocator.role('button', { name: /^Remove .+:/ })
+const configuration = HtmlLocator.role('button', { name: 'Configuration' })
+
+/** The `index`-th event-type field shown: one per configuration row, then the form's. */
+const eventTypeAt = (s: ChannelScene, index: number) => HtmlLocator.value(s.all(eventTypes)[index])
+
+/** The user typing `text` into the suggestion field `key`, which asks to open its list. */
+const typeSuggested = (s: ChannelScene, key: string, text: string) =>
+  s
+    .childEmit(Combobox, key, {
+      _tag: 'RequestedInputValue',
+      inputValue: text,
+      reason: 'input-change',
+    })
+    .childEmit(Combobox, key, { _tag: 'RequestedOpen', reason: 'input-change' })
+
+/** The user picking `value` from the open list of the suggestion field `key`. */
+const pickSuggested = (s: ChannelScene, key: string, value: string) =>
+  s
+    .childEmit(Combobox, key, { _tag: 'Picked', value, reason: 'item-press' })
+    .childEmit(Combobox, key, { _tag: 'RequestedClose', reason: 'item-press' })
+
+const pickKind = (s: ChannelScene, kind: Feed.SubscriptionKind) =>
+  s.childEmit(RadioGroup, 'subscription-kind', { _tag: 'Picked', value: kind })
+
+const selectTab = (s: ChannelScene, type: string) =>
+  s.childEmit(Tabs, { _tag: 'Selected', value: type, activationDirection: 'right' })
+
+const textsOf = (s: ChannelScene, locator: Locator.Locator) =>
+  s.all(locator).map((node) => Locator.textOf(node))
 
 describe('a channel that is not opened', () => {
-  test('a channel being opened shows no form', () => {
-    scene(
-      { update, view },
-      given(openingSubscriptionsModel),
-      expect(role('note')).toHaveText('Opening the channel…'),
-      expect(label('Symbol')).toBeAbsent(),
-      expect(role('button', { name: 'Add' })).toBeAbsent()
-    )
-  })
+  it.effect('a channel being opened shows no form', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps, false)
+      s.expect(HtmlLocator.role('note'))
+        .toHaveText('Opening the channel…')
+        .expect(symbol)
+        .toBeAbsent()
+        .expect(addButton)
+        .toBeAbsent()
+    })
+  )
 
-  test('a failed open says so and offers nothing to type into', () => {
-    scene(
-      { update, view },
-      given(openingSubscriptionsModel),
-      Subscription.emit(Message.FailedOpenChannel({ error: failure('no connection') })),
-      expect(role('alert')).toContainText('The channel could not be opened.'),
-      expect(label('Symbol')).toBeAbsent(),
-      expect(role('button', { name: 'Add' })).toBeAbsent(),
-      expect(role('button', { name: 'Apply configuration' })).toBeAbsent()
-    )
-  })
+  it.effect('a failed open says so and offers nothing to type into', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps, false)
+      s.subscription(
+        live(subscriptionsProps),
+        FeedChannelMessage.FailedOpenChannel({ error: failure('no connection') })
+      )
+        .expect(HtmlLocator.role('alert'))
+        .toHaveText(/The channel could not be opened\./)
+        .expect(symbol)
+        .toBeAbsent()
+        .expect(addButton)
+        .toBeAbsent()
+        .expect(HtmlLocator.role('button', { name: 'Apply configuration' }))
+        .toBeAbsent()
+    })
+  )
 
-  test('a failed chart open mounts no chart', () => {
-    scene(
-      { update, view },
-      given(openingChartModel),
-      Mount.expectNone(),
-      Subscription.emit(Message.FailedOpenChannel({ error: failure('no connection') })),
-      Mount.expectNone(),
-      expect(role('alert')).toContainText('The channel could not be opened.'),
-      expect(label('Candle symbol')).toBeAbsent()
-    )
-  })
+  it.effect('a failed chart open draws no chart', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps, false)
+      s.expect(Locator.tag(CandleChart.tag))
+        .toBeAbsent()
+        .subscription(
+          live(chartProps),
+          FeedChannelMessage.FailedOpenChannel({ error: failure('no connection') })
+        )
+        .expect(Locator.tag(CandleChart.tag))
+        .toBeAbsent()
+        .expect(HtmlLocator.role('alert'))
+        .toHaveText(/The channel could not be opened\./)
+        .expect(HtmlLocator.label('Candle symbol'))
+        .toBeAbsent()
+    })
+  )
 
-  test('a channel the server closed keeps its events and drops its forms', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100)] })),
-      Subscription.emit(Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })),
-      Mount.expectEnded(Combobox.AttachComboboxPreventBlur, Combobox.AttachComboboxPreventBlur),
-      expect(role('note')).toHaveText('The channel is closed and accepts no further input.'),
-      expect(label('Symbol')).toBeAbsent(),
-      expect(role('tab', { name: 'Quote (1)' })).toExist(),
-      expect(role('cell', { name: '100' })).toExist()
-    )
-  })
+  it.effect('a channel the server closed keeps its events and drops its forms', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      report(received([quote(100)]))(s)
+        .subscription(
+          live(subscriptionsProps),
+          FeedChannelMessage.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })
+        )
+        .expect(HtmlLocator.role('note'))
+        .toHaveText('The channel is closed and accepts no further input.')
+        .expect(symbol)
+        .toBeAbsent()
+        .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+        .toExist()
+        .expect(HtmlLocator.role('cell', { name: '100' }))
+        .toExist()
+    })
+  )
+})
+
+describe('the card', () => {
+  it.effect('is titled by its plugin and number, and shows the opened channel in its header', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(HtmlLocator.role('heading', { name: 'Feed #1' }))
+        .toExist()
+        .expect(Locator.text('Feed · subscriptions · channel #7'))
+        .toExist()
+        .expect(Locator.text('contract: AUTO'))
+        .toExist()
+        .expect(Locator.text('opened'))
+        .toExist()
+    })
+  )
+
+  it.effect('closing keeps the card as a record without its forms', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.click(HtmlLocator.role('button', { name: 'Close channel' }))
+        .expect(Locator.text('closed'))
+        .toExist()
+        .expect(symbol)
+        .toBeAbsent()
+        .expect(HtmlLocator.role('heading', { name: 'Feed #1' }))
+        .toExist()
+    })
+  )
 })
 
 describe('subscriptions view', () => {
-  test('the configuration section expands and collapses', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(role('button', { name: 'Configuration', expanded: false })).toExist(),
-      click(role('button', { name: 'Configuration' })),
-      expect(role('button', { name: 'Configuration', expanded: true })).toExist(),
-      click(role('button', { name: 'Configuration' })),
-      expect(role('button', { name: 'Configuration', expanded: false })).toExist()
-    )
-  })
-
-  test('a subscription appears in the active list once the feed accepted it', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(text('Active subscriptions (0)')).toExist(),
-      expect(text('No active subscriptions.')).toExist(),
-      expect(role('button', { name: 'Add' })).toBeDisabled(),
-      type(label('Symbol'), 'AAPL'),
-      expect(role('button', { name: 'Add' })).toBeEnabled(),
-      click(role('button', { name: 'Add' })),
-      Command.expectExact(AddSubscription({ channelId: '1', subscription: quoteAapl })),
-      expect(text('No active subscriptions.')).toExist(),
-      Command.resolve(
-        AddSubscription,
-        Message.SucceededAddSubscription({ subscription: quoteAapl })
-      ),
-      expect(text('Active subscriptions (1)')).toExist(),
-      expect(role('listitem')).toContainText('Quote:AAPL'),
-      expect(role('button', { name: 'Remove Quote:AAPL' })).toExist()
-    )
-  })
-
-  test('a subscription that could not be sent is not listed', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      type(label('Symbol'), 'AAPL'),
-      click(role('button', { name: 'Add' })),
-      Command.resolve(
-        AddSubscription,
-        Message.FailedAddSubscription({ error: failure('The channel has no live feed behind it') })
-      ),
-      expect(text('Active subscriptions (0)')).toExist(),
-      expect(text('No active subscriptions.')).toExist()
-    )
-  })
-
-  test('an indexed subscription asks for its source, and two sources are two entries', () => {
-    const fromSource = (source: string) =>
-      Feed.FeedSubscription.Indexed({ type: 'Quote', symbol: 'AAPL', source })
-
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(label('Order source')).toBeAbsent(),
-      click(role('radio', { name: 'Indexed' })),
-      resolveFocusOption,
-      acknowledgeSuggestionButton,
-      type(label('Symbol'), 'AAPL'),
-      expect(role('button', { name: 'Add' })).toBeDisabled(),
-      type(label('Order source'), 'NTV'),
-      resolveSuggestionsOpened,
-      click(role('button', { name: 'Add' })),
-      Command.expectExact(AddSubscription({ channelId: '1', subscription: fromSource('NTV') })),
-      Command.resolve(
-        AddSubscription,
-        Message.SucceededAddSubscription({ subscription: fromSource('NTV') })
-      ),
-      type(label('Order source'), 'DEX'),
-      click(role('button', { name: 'Add' })),
-      Command.resolve(
-        AddSubscription,
-        Message.SucceededAddSubscription({ subscription: fromSource('DEX') })
-      ),
-      expect(text('Active subscriptions (2)')).toExist(),
-      expectAll(all.role('listitem')).toHaveCount(2),
-      click(role('button', { name: 'Remove Quote#NTV:AAPL' })),
-      Command.resolve(
-        RemoveSubscription,
-        Message.SucceededRemoveSubscription({ key: 'Quote#NTV:AAPL' })
-      ),
-      expect(text('Active subscriptions (1)')).toExist(),
-      expect(role('button', { name: 'Remove Quote#DEX:AAPL' })).toExist()
-    )
-  })
-
-  test('the event type is free text that starts as Quote and suggests the known types', () => {
-    const eventType = rowEventType(1)
-    const trade = Feed.FeedSubscription.Regular({ type: 'Trade', symbol: 'AAPL' })
-
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(eventType).toHaveValue('Quote'),
-      expect(eventType).toHaveAccessibleDescription('Event types on kb.dxfeed.com'),
-      expect(role('link', { name: 'kb.dxfeed.com' })).toExist(),
-      expect(role('listbox')).toBeAbsent(),
-      type(eventType, 'tra'),
-      resolveSuggestionsOpened,
-      expect(role('option', { name: 'Trade' })).toExist(),
-      expect(role('option', { name: 'Quote' })).toBeAbsent(),
-      click(role('option', { name: 'Trade' })),
-      resolveSuggestionPicked,
-      expectSuggestionsEnded(),
-      expect(role('listbox')).toBeAbsent(),
-      expect(eventType).toHaveValue('Trade'),
-      type(label('Symbol'), 'AAPL'),
-      click(role('button', { name: 'Add' })),
-      Command.expectExact(AddSubscription({ channelId: '1', subscription: trade })),
-      Command.resolve(AddSubscription, Message.SucceededAddSubscription({ subscription: trade })),
-      expect(eventType).toHaveValue('Trade'),
-      expect(label('Symbol')).toHaveValue('AAPL')
-    )
-  })
-
-  test('an event type the list does not name is subscribed as typed', () => {
-    const dailyCandle = Feed.FeedSubscription.Regular({ type: 'DailyCandle', symbol: 'AAPL' })
-
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      type(rowEventType(1), 'DailyCandle'),
-      expect(role('listbox')).toBeAbsent(),
-      expect(rowEventType(1)).toHaveValue('DailyCandle'),
-      type(label('Symbol'), 'AAPL'),
-      click(role('button', { name: 'Add' })),
-      Command.expectExact(AddSubscription({ channelId: '1', subscription: dailyCandle })),
-      Command.resolve(
-        AddSubscription,
-        Message.SucceededAddSubscription({ subscription: dailyCandle })
-      ),
-      expect(role('listitem')).toContainText('DailyCandle:AAPL')
-    )
-  })
-
-  test('a lower-case order source stays as typed, and the field keeps it after the add', () => {
-    const fromLowerCaseSource = Feed.FeedSubscription.Indexed({
-      type: 'Quote',
-      symbol: 'AAPL',
-      source: 'ntv',
+  it.effect('the configuration section expands and collapses', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(configuration)
+        .toHaveAttribute('aria-expanded', 'false')
+        .click(configuration)
+        .expect(configuration)
+        .toHaveAttribute('aria-expanded', 'true')
+        .click(configuration)
+        .expect(configuration)
+        .toHaveAttribute('aria-expanded', 'false')
     })
+  )
 
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      click(role('radio', { name: 'Indexed' })),
-      resolveFocusOption,
-      acknowledgeSuggestionButton,
-      expect(label('Order source')).toHaveValue(''),
-      expect(label('Order source')).toHaveAccessibleDescription('Order sources on kb.dxfeed.com'),
-      type(label('Symbol'), 'AAPL'),
-      type(label('Order source'), 'ntv'),
-      resolveSuggestionsOpened,
-      expect(label('Order source')).toHaveValue('ntv'),
-      click(role('button', { name: 'Add' })),
-      Command.expectExact(AddSubscription({ channelId: '1', subscription: fromLowerCaseSource })),
-      Command.resolve(
-        AddSubscription,
-        Message.SucceededAddSubscription({ subscription: fromLowerCaseSource })
-      ),
-      expect(label('Order source')).toHaveValue('ntv'),
-      expect(role('button', { name: 'Remove Quote#ntv:AAPL' })).toExist()
-    )
-  })
+  it.effect('a subscription appears in the active list once the feed accepted it', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(Locator.text('Active subscriptions (0)'))
+        .toExist()
+        .expect(Locator.text('No active subscriptions.'))
+        .toExist()
+        .expect(addButton)
+        .toBeDisabled()
+        .type(symbol, 'AAPL')
+        .expect(addButton)
+        .toBeDisabled(false)
+        .click(addButton)
+        .expectExact(AddSubscription.make({ channelId: '1', subscription: quoteAapl }))
+        .expect(Locator.text('No active subscriptions.'))
+        .toExist()
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.SucceededAddSubscription({ subscription: quoteAapl })
+        )
+        .expect(Locator.text('Active subscriptions (1)'))
+        .toExist()
+        .expect(Locator.text('Quote:AAPL'))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Remove Quote:AAPL' }))
+        .toExist()
+    })
+  )
 
-  test('an order source can be picked from the suggestions', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      click(role('radio', { name: 'Indexed' })),
-      resolveFocusOption,
-      acknowledgeSuggestionButton,
-      type(label('Order source'), 'glb'),
-      resolveSuggestionsOpened,
-      expectAll(all.role('option')).toHaveCount(3),
-      click(role('option', { name: 'glbx' })),
-      resolveSuggestionPicked,
-      expectSuggestionsEnded(),
-      expect(label('Order source')).toHaveValue('glbx')
-    )
-  })
+  it.effect('a subscription that could not be sent is not listed', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.type(symbol, 'AAPL')
+        .click(addButton)
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.FailedAddSubscription({
+            error: failure('The channel has no live feed behind it'),
+          })
+        )
+        .expect(Locator.text('Active subscriptions (0)'))
+        .toExist()
+        .expect(Locator.text('No active subscriptions.'))
+        .toExist()
+    })
+  )
 
-  test('Enter keeps a typed order source rather than taking a suggestion', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      click(role('radio', { name: 'Indexed' })),
-      resolveFocusOption,
-      acknowledgeSuggestionButton,
-      type(label('Order source'), 'ntv'),
-      resolveSuggestionsOpened,
-      expect(nth(all.role('option'), 0)).toHaveText('ntv'),
-      keydown(label('Order source'), 'Enter'),
-      // NOTE: Enter clicks the first item, which is the typed text itself.
-      Command.expectExact(Combobox.ClickItem({ id: 'feed-1-source', index: 0 })),
-      Command.resolve(Combobox.ClickItem, Combobox.Message.CompletedClickItem()),
-      expect(label('Order source')).toHaveValue('ntv')
-    )
-  })
+  it.effect('an indexed subscription asks for its source, and two sources are two entries', () =>
+    Effect.gen(function* () {
+      const fromSource = (source: string) =>
+        Feed.FeedSubscription.Indexed({ type: 'Quote', symbol: 'AAPL', source })
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(orderSource).toBeAbsent()
+      pickKind(s, 'Indexed').type(symbol, 'AAPL').expect(addButton).toBeDisabled()
+      typeSuggested(s, 'subscription-source', 'NTV')
+        .click(addButton)
+        .expectExact(AddSubscription.make({ channelId: '1', subscription: fromSource('NTV') }))
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.SucceededAddSubscription({ subscription: fromSource('NTV') })
+        )
+      typeSuggested(s, 'subscription-source', 'DEX')
+        .click(addButton)
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.SucceededAddSubscription({ subscription: fromSource('DEX') })
+        )
+        .expect(Locator.text('Active subscriptions (2)'))
+        .toExist()
+        .expect(removeButtons)
+        .toHaveCount(2)
+        .click(HtmlLocator.role('button', { name: 'Remove Quote#NTV:AAPL' }))
+        .resolve(
+          RemoveSubscription,
+          FeedChannelMessage.SucceededRemoveSubscription({ key: 'Quote#NTV:AAPL' })
+        )
+        .expect(Locator.text('Active subscriptions (1)'))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Remove Quote#DEX:AAPL' }))
+        .toExist()
+    })
+  )
 
-  test('the data format is chosen from a list and sent with the configuration', () => {
-    const dataFormat = role('button', { name: 'Data format' })
+  it.effect('the event type is free text that starts as Quote and suggests the known types', () =>
+    Effect.gen(function* () {
+      const tradeAapl = Feed.FeedSubscription.Regular({ type: 'Trade', symbol: 'AAPL' })
+      const s = yield* channelScene(subscriptionsProps)
+      assert.strictEqual(eventTypeAt(s, 0), 'Quote')
+      s.expect(Locator.text('Event types on kb.dxfeed.com'))
+        .toExist()
+        .expect(HtmlLocator.role('link', { name: 'kb.dxfeed.com' }))
+        .toExist()
+        .expect(options)
+        .toBeAbsent()
+      typeSuggested(s, 'subscription-type', 'tra')
+        .expect(HtmlLocator.role('option', { name: 'Trade' }))
+        .toExist()
+        .expect(HtmlLocator.role('option', { name: 'Quote' }))
+        .toBeAbsent()
+      pickSuggested(s, 'subscription-type', 'Trade').expect(options).toBeAbsent()
+      assert.strictEqual(eventTypeAt(s, 0), 'Trade')
+      s.type(symbol, 'AAPL')
+        .click(addButton)
+        .expectExact(AddSubscription.make({ channelId: '1', subscription: tradeAapl }))
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.SucceededAddSubscription({ subscription: tradeAapl })
+        )
+        .expect(symbol)
+        .toHaveValue('AAPL')
+      assert.strictEqual(eventTypeAt(s, 0), 'Trade')
+    })
+  )
 
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(dataFormat).toHaveText('Server default'),
-      expect(dataFormat).toHaveAccessibleDescription('empty = server default'),
-      click(dataFormat),
-      Command.resolve(Listbox.FocusItems, Listbox.Message.CompletedFocusItems()),
-      Mount.resolveAll(
-        [Listbox.AnchorListbox, Listbox.Message.CompletedAnchorListbox()],
-        [Listbox.PortalListboxBackdrop, Listbox.Message.CompletedPortalListboxBackdrop()]
-      ),
-      expectAll(all.role('option')).toHaveCount(3),
-      expect(role('option', { name: 'Server default' })).toHaveAttr('data-selected'),
-      click(role('option', { name: 'COMPACT' })),
-      Command.resolve(Listbox.FocusButton, Listbox.Message.CompletedFocusButton()),
-      Mount.expectEnded(Listbox.AnchorListbox, Listbox.PortalListboxBackdrop),
-      expect(role('listbox')).toBeAbsent(),
-      expect(dataFormat).toHaveText('COMPACT'),
-      click(role('button', { name: 'Apply configuration' })),
-      Command.expectExact(
-        ConfigureFeed({
-          channelId: '1',
-          aggregationPeriod: '',
-          dataFormat: 'COMPACT',
-          rows: [{ id: 1, type: 'Quote', fields: 'bidPrice, askPrice, bidSize, askSize' }],
+  it.effect('an event type the list does not name is subscribed as typed', () =>
+    Effect.gen(function* () {
+      const dailyCandle = Feed.FeedSubscription.Regular({ type: 'DailyCandle', symbol: 'AAPL' })
+      const s = yield* channelScene(subscriptionsProps)
+      typeSuggested(s, 'subscription-type', 'DailyCandle').expect(options).toBeAbsent()
+      assert.strictEqual(eventTypeAt(s, 0), 'DailyCandle')
+      s.type(symbol, 'AAPL')
+        .click(addButton)
+        .expectExact(AddSubscription.make({ channelId: '1', subscription: dailyCandle }))
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.SucceededAddSubscription({ subscription: dailyCandle })
+        )
+        .expect(Locator.text('DailyCandle:AAPL'))
+        .toExist()
+    })
+  )
+
+  it.effect('a lower-case order source stays as typed, and the field keeps it after the add', () =>
+    Effect.gen(function* () {
+      const fromLowerCaseSource = Feed.FeedSubscription.Indexed({
+        type: 'Quote',
+        symbol: 'AAPL',
+        source: 'ntv',
+      })
+      const s = yield* channelScene(subscriptionsProps)
+      pickKind(s, 'Indexed')
+        .expect(orderSource)
+        .toHaveValue('')
+        .expect(Locator.text('Order sources on kb.dxfeed.com'))
+        .toExist()
+        .type(symbol, 'AAPL')
+      typeSuggested(s, 'subscription-source', 'ntv')
+        .expect(orderSource)
+        .toHaveValue('ntv')
+        .click(addButton)
+        .expectExact(AddSubscription.make({ channelId: '1', subscription: fromLowerCaseSource }))
+        .resolve(
+          AddSubscription,
+          FeedChannelMessage.SucceededAddSubscription({ subscription: fromLowerCaseSource })
+        )
+        .expect(orderSource)
+        .toHaveValue('ntv')
+        .expect(HtmlLocator.role('button', { name: 'Remove Quote#ntv:AAPL' }))
+        .toExist()
+    })
+  )
+
+  it.effect('an order source can be picked from the suggestions', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      pickKind(s, 'Indexed')
+      typeSuggested(s, 'subscription-source', 'glb').expect(options).toHaveCount(3)
+      pickSuggested(s, 'subscription-source', 'glbx').expect(orderSource).toHaveValue('glbx')
+    })
+  )
+
+  it.effect('the typed order source leads the suggestions, so committing it keeps it', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      pickKind(s, 'Indexed')
+      typeSuggested(s, 'subscription-source', 'ntv')
+      assert.strictEqual(textsOf(s, options)[0], 'ntv')
+      pickSuggested(s, 'subscription-source', 'ntv').expect(orderSource).toHaveValue('ntv')
+    })
+  )
+
+  it.effect('the data format is chosen from a list and sent with the configuration', () =>
+    Effect.gen(function* () {
+      const dataFormat = HtmlLocator.role('combobox', { name: 'Data format' })
+      const s = yield* channelScene(subscriptionsProps)
+      s.click(configuration)
+        .expect(dataFormat)
+        .toHaveText('Server default')
+        .expect(Locator.text('empty = server default'))
+        .toExist()
+        .childEmit(Select, 'data-format', { _tag: 'RequestedOpen', reason: 'trigger-press' })
+        .expect(options)
+        .toHaveCount(3)
+        .expect(HtmlLocator.role('option', { name: 'Server default' }))
+        .toHaveAttribute('data-selected', '')
+        .childEmit(Select, 'data-format', {
+          _tag: 'Picked',
+          value: 'COMPACT',
+          reason: 'item-press',
         })
-      ),
-      Command.resolve(ConfigureFeed, Message.SucceededConfigureFeed())
-    )
-  })
+        .childEmit(Select, 'data-format', { _tag: 'RequestedClose', reason: 'item-press' })
+        .expect(options)
+        .toBeAbsent()
+        .expect(dataFormat)
+        .toHaveText('COMPACT')
+        .click(HtmlLocator.role('button', { name: 'Apply configuration' }))
+        .expectExact(
+          ConfigureFeed.make({
+            channelId: '1',
+            aggregationPeriod: '',
+            dataFormat: 'COMPACT',
+            rows: [{ id: 1, type: 'Quote', fields: 'bidPrice, askPrice, bidSize, askSize' }],
+          })
+        )
+        .resolve(ConfigureFeed, FeedChannelMessage.SucceededConfigureFeed())
+    })
+  )
 
-  test('each configuration row keeps an event type of its own', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expectAll(all.label('Event type')).toHaveCount(2),
-      expect(rowEventType(0)).toHaveValue('Quote'),
-      click(role('button', { name: 'Add event type' })),
-      acknowledgeSuggestionButton,
-      expectAll(all.label('Event type')).toHaveCount(3),
-      expect(rowEventType(1)).toHaveValue(''),
-      type(rowEventType(1), 'cand'),
-      resolveSuggestionsOpened,
-      click(role('option', { name: 'Candle' })),
-      resolveSuggestionPicked,
-      expectSuggestionsEnded(),
-      expect(rowEventType(1)).toHaveValue('Candle'),
-      expect(rowEventType(0)).toHaveValue('Quote'),
-      type(rowEventType(0), 'MyEvent'),
-      expect(rowEventType(0)).toHaveValue('MyEvent'),
-      expect(rowEventType(1)).toHaveValue('Candle'),
-      type(nth(all.label('Fields (comma-separated)'), 1), 'open, close'),
-      click(role('button', { name: 'Apply configuration' })),
-      Command.expectExact(
-        ConfigureFeed({
-          channelId: '1',
-          aggregationPeriod: '',
-          dataFormat: '',
-          rows: [
-            { id: 1, type: 'MyEvent', fields: 'bidPrice, askPrice, bidSize, askSize' },
-            { id: 2, type: 'Candle', fields: 'open, close' },
-          ],
-        })
-      ),
-      Command.resolve(ConfigureFeed, Message.SucceededConfigureFeed()),
-      click(nth(all.role('button', { name: 'Remove' }), 0)),
-      Mount.expectEnded(Combobox.AttachComboboxPreventBlur),
-      expectAll(all.label('Event type')).toHaveCount(2),
-      expect(rowEventType(0)).toHaveValue('Candle')
-    )
-  })
+  it.effect('each configuration row keeps an event type of its own', () =>
+    Effect.gen(function* () {
+      const fields = HtmlLocator.label('Fields (comma-separated)')
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(eventTypes).toHaveCount(1).click(configuration).expect(eventTypes).toHaveCount(2)
+      assert.strictEqual(eventTypeAt(s, 0), 'Quote')
+      s.click(HtmlLocator.role('button', { name: 'Add event type' }))
+        .expect(eventTypes)
+        .toHaveCount(3)
+      assert.strictEqual(eventTypeAt(s, 1), '')
+      typeSuggested(s, 'row-2-type', 'cand')
+      pickSuggested(s, 'row-2-type', 'Candle')
+      assert.strictEqual(eventTypeAt(s, 1), 'Candle')
+      assert.strictEqual(eventTypeAt(s, 0), 'Quote')
+      typeSuggested(s, 'row-1-type', 'MyEvent')
+      assert.strictEqual(eventTypeAt(s, 0), 'MyEvent')
+      assert.strictEqual(eventTypeAt(s, 1), 'Candle')
+      const secondFieldsId = s.all(fields)[1]?.attrs?.['id']
+      assert.isString(secondFieldsId)
+      s.type(Locator.attr('id', secondFieldsId ?? ''), 'open, close')
+        .click(HtmlLocator.role('button', { name: 'Apply configuration' }))
+        .expectExact(
+          ConfigureFeed.make({
+            channelId: '1',
+            aggregationPeriod: '',
+            dataFormat: '',
+            rows: [
+              { id: 1, type: 'MyEvent', fields: 'bidPrice, askPrice, bidSize, askSize' },
+              { id: 2, type: 'Candle', fields: 'open, close' },
+            ],
+          })
+        )
+        .resolve(ConfigureFeed, FeedChannelMessage.SucceededConfigureFeed())
+    })
+  )
 
-  test('events render as columns in the field order the server negotiated', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(text('No events received yet. Add a subscription to start receiving data.')).toExist(),
-      Subscription.emit(
-        Message.ChangedAppliedConfig({
+  it.effect('events render as columns in the field order the server negotiated', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(
+        Locator.text('No events received yet. Add a subscription to start receiving data.')
+      ).toExist()
+      report(
+        FeedChannelMessage.ChangedAppliedConfig({
           applied: {
             maybeAggregationPeriod: Option.none(),
             dataFormat: 'COMPACT',
             eventFields: { Quote: ['eventType', 'eventSymbol', 'askPrice', 'bidPrice'] },
           },
         })
-      ),
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100)] })),
-      expect(role('tab', { name: 'Quote (1)', selected: true })).toExist(),
-      expectAll(columnHeaders).toHaveCount(5),
-      expect(nth(columnHeaders, 0)).toHaveText('eventSymbol'),
-      expect(nth(columnHeaders, 1)).toHaveText('eventType'),
-      expect(nth(columnHeaders, 2)).toHaveText('askPrice'),
-      expect(nth(columnHeaders, 3)).toHaveText('bidPrice'),
-      expect(nth(columnHeaders, 4)).toHaveText('sequence'),
-      expect(nth(all.role('cell'), 2)).toHaveText('200'),
-      expect(nth(all.role('cell'), 3)).toHaveText('100')
-    )
-  })
+      )(s)
+      report(received([quote(100)]))(s)
+        .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+        .toHaveAttribute('aria-selected', 'true')
+      assert.deepStrictEqual(textsOf(s, HtmlLocator.role('columnheader')), [
+        'eventSymbol',
+        'eventType',
+        'askPrice',
+        'bidPrice',
+        'sequence',
+      ])
+      assert.deepStrictEqual(textsOf(s, HtmlLocator.role('cell')).slice(2, 4), ['200', '100'])
+    })
+  )
 
-  test('the subscription kind follows a click and the arrow keys', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      expect(role('radio', { name: 'Regular', checked: true })).toExist(),
-      click(role('radio', { name: 'Time series' })),
-      Command.expectExact(RadioGroup.FocusOption({ id: 'feed-1-subscription-kind', index: 2 })),
-      resolveFocusOption,
-      expect(role('radio', { name: 'Time series', checked: true })).toExist(),
-      expect(role('radio', { name: 'Regular', checked: false })).toExist(),
-      expect(label('From time')).toExist(),
-      keydown(role('radio', { name: 'Time series' }), 'ArrowLeft'),
-      resolveFocusOption,
-      acknowledgeSuggestionButton,
-      expect(role('radio', { name: 'Indexed', checked: true })).toExist(),
-      expect(label('Order source')).toExist(),
-      expect(label('From time')).toBeAbsent()
-    )
-  })
+  it.effect('the subscription kind follows the choice and changes the form', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      s.expect(HtmlLocator.role('radio', { name: 'Regular', checked: true })).toExist()
+      pickKind(s, 'TimeSeries')
+        .expect(HtmlLocator.role('radio', { name: 'Time series', checked: true }))
+        .toExist()
+        .expect(HtmlLocator.role('radio', { name: 'Regular', checked: false }))
+        .toExist()
+        .expect(HtmlLocator.label('From time'))
+        .toExist()
+      pickKind(s, 'Indexed')
+        .expect(HtmlLocator.role('radio', { name: 'Indexed', checked: true }))
+        .toExist()
+        .expect(orderSource)
+        .toExist()
+        .expect(HtmlLocator.label('From time'))
+        .toBeAbsent()
+    })
+  )
 
-  test('each event type with rows has a tab, and the selected one shows its rows', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100), trade(55)] })),
-      expectAll(all.role('tab')).toHaveCount(2),
-      expect(nth(all.role('tab'), 0)).toHaveText('Quote (1)'),
-      expect(nth(all.role('tab'), 1)).toHaveText('Trade (1)'),
-      expect(role('tab', { name: 'Quote (1)', selected: true })).toExist(),
-      expect(role('tabpanel', { name: 'Quote (1)' })).toExist(),
-      expect(role('cell', { name: '100' })).toExist(),
-      click(role('tab', { name: 'Trade (1)' })),
-      Command.expectExact(Tabs.FocusTab({ id: 'feed-1-event-types', index: 1 })),
-      resolveFocusTab,
-      expect(role('tab', { name: 'Trade (1)', selected: true })).toExist(),
-      expect(role('tab', { name: 'Quote (1)', selected: false })).toExist(),
-      expect(role('tabpanel', { name: 'Trade (1)' })).toExist(),
-      expect(role('cell', { name: '55' })).toExist(),
-      expect(role('cell', { name: '100' })).toBeAbsent()
-    )
-  })
+  it.effect('each event type with rows has a tab, and the selected one shows its rows', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      report(received([quote(100), trade(55)]))(s)
+      assert.deepStrictEqual(textsOf(s, HtmlLocator.role('tab')), ['Quote (1)', 'Trade (1)'])
+      s.expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+        .toHaveAttribute('aria-selected', 'true')
+        .expect(HtmlLocator.role('tabpanel', { name: 'Quote (1)' }))
+        .toExist()
+        .expect(HtmlLocator.role('cell', { name: '100' }))
+        .toExist()
+      selectTab(s, 'Trade')
+        .expect(HtmlLocator.role('tab', { name: 'Trade (1)' }))
+        .toHaveAttribute('aria-selected', 'true')
+        .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+        .toHaveAttribute('aria-selected', 'false')
+        .expect(HtmlLocator.role('tabpanel', { name: 'Trade (1)' }))
+        .toExist()
+        .expect(HtmlLocator.role('cell', { name: '55' }))
+        .toExist()
+        .expect(HtmlLocator.role('cell', { name: '100' }))
+        .toBeAbsent()
+    })
+  )
 
-  test('the arrow keys move the selected event type along the tabs and wrap around', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100), trade(55)] })),
-      keydown(role('tab', { name: 'Quote (1)' }), 'ArrowRight'),
-      Command.expectExact(Tabs.FocusTab({ id: 'feed-1-event-types', index: 1 })),
-      resolveFocusTab,
-      expect(role('tab', { name: 'Trade (1)', selected: true })).toExist(),
-      expect(role('cell', { name: '55' })).toExist(),
-      keydown(role('tab', { name: 'Trade (1)' }), 'ArrowRight'),
-      resolveFocusTab,
-      expect(role('tab', { name: 'Quote (1)', selected: true })).toExist(),
-      expect(role('cell', { name: '100' })).toExist()
-    )
-  })
+  it.effect(
+    'when the selected event type has no rows left, the first remaining type is shown',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* channelScene(subscriptionsProps)
+        report(received([quote(100), trade(55)]))(s)
+        selectTab(s, 'Trade')
+          .click(HtmlLocator.role('button', { name: 'Pause' }))
+          .click(HtmlLocator.role('button', { name: 'Clear' }))
+        report(received([quote(101)]))(s)
+          .click(HtmlLocator.role('button', { name: 'Resume' }))
+          .expect(HtmlLocator.role('tab'))
+          .toHaveCount(1)
+          .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+          .toHaveAttribute('aria-selected', 'true')
+          .expect(HtmlLocator.role('cell', { name: '101' }))
+          .toExist()
+      })
+  )
 
-  test('when the selected event type has no rows left, the first remaining type is shown', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100), trade(55)] })),
-      click(role('tab', { name: 'Trade (1)' })),
-      resolveFocusTab,
-      click(role('button', { name: 'Pause' })),
-      click(role('button', { name: 'Clear' })),
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(101)] })),
-      click(role('button', { name: 'Resume' })),
-      expectAll(all.role('tab')).toHaveCount(1),
-      expect(role('tab', { name: 'Quote (1)', selected: true })).toExist(),
-      expect(role('cell', { name: '101' })).toExist()
-    )
-  })
+  it.effect('a paused table keeps its rows until it resumes', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      report(received([quote(100)]))(s)
+        .click(HtmlLocator.role('button', { name: 'Pause' }))
+        .expect(HtmlLocator.role('button', { name: 'Resume' }))
+        .toExist()
+      report(received([quote(101)]))(s)
+        .expect(HtmlLocator.role('cell', { name: '100' }))
+        .toExist()
+        .expect(HtmlLocator.role('cell', { name: '101' }))
+        .toBeAbsent()
+        .click(HtmlLocator.role('button', { name: 'Resume' }))
+        .expect(HtmlLocator.role('cell', { name: '101' }))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Pause' }))
+        .toExist()
+    })
+  )
 
-  test('a paused table keeps its rows until it resumes', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100)] })),
-      click(role('button', { name: 'Pause' })),
-      expect(role('button', { name: 'Resume' })).toExist(),
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(101)] })),
-      expect(role('cell', { name: '100' })).toExist(),
-      expect(role('cell', { name: '101' })).toBeAbsent(),
-      click(role('button', { name: 'Resume' })),
-      expect(role('cell', { name: '101' })).toExist(),
-      expect(role('button', { name: 'Pause' })).toExist()
-    )
-  })
+  it.effect('clearing a paused table empties it at once, and it can still be resumed', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      report(received([quote(100)]))(s)
+        .click(HtmlLocator.role('button', { name: 'Pause' }))
+        .click(HtmlLocator.role('button', { name: 'Clear' }))
+        .expect(HtmlLocator.role('cell', { name: '100' }))
+        .toBeAbsent()
+        .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+        .toBeAbsent()
+        .expect(Locator.text('Paused. Events received meanwhile are shown when the table resumes.'))
+        .toExist()
+      report(received([quote(102)]))(s)
+        .expect(HtmlLocator.role('cell', { name: '102' }))
+        .toBeAbsent()
+        .click(HtmlLocator.role('button', { name: 'Resume' }))
+        .expect(HtmlLocator.role('cell', { name: '102' }))
+        .toExist()
+        .expect(HtmlLocator.role('cell', { name: '100' }))
+        .toBeAbsent()
+    })
+  )
 
-  test('clearing a paused table empties it at once, and it can still be resumed', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100)] })),
-      click(role('button', { name: 'Pause' })),
-      click(role('button', { name: 'Clear' })),
-      expect(role('cell', { name: '100' })).toBeAbsent(),
-      expect(role('tab', { name: 'Quote (1)' })).toBeAbsent(),
-      expect(text('Paused. Events received meanwhile are shown when the table resumes.')).toExist(),
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(102)] })),
-      expect(role('cell', { name: '102' })).toBeAbsent(),
-      click(role('button', { name: 'Resume' })),
-      expect(role('cell', { name: '102' })).toExist(),
-      expect(role('cell', { name: '100' })).toBeAbsent()
-    )
-  })
+  it.effect('clearing a live table empties it', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      report(received([quote(100)]))(s)
+        .click(HtmlLocator.role('button', { name: 'Clear' }))
+        .expect(Locator.text('No events received yet. Add a subscription to start receiving data.'))
+        .toExist()
+    })
+  )
 
-  test('clearing a live table empties it', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100)] })),
-      click(role('button', { name: 'Clear' })),
-      expect(text('No events received yet. Add a subscription to start receiving data.')).toExist()
-    )
-  })
+  it.effect('a broad subscription draws its first rows and says how many there are', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      const many = Array.from({ length: 501 }, (_, index) => ({
+        eventType: 'Quote',
+        eventSymbol: `S${index}`,
+      }))
+      report(received(many))(s)
+        .expect(HtmlLocator.role('tab', { name: 'Quote (501)' }))
+        .toExist()
+        .expect(HtmlLocator.role('row'))
+        .toHaveCount(501)
+        .expect(
+          Locator.text('Showing the first 500 of 501 rows; Copy as JSON includes all of them.')
+        )
+        .toExist()
+    })
+  )
 
-  test('copying hands the shown rows to the clipboard', () => {
-    scene(
-      { update, view },
-      given(subscriptionsModel),
-      acknowledgeSuggestionButtons,
-      Subscription.emit(Message.ReceivedEvents({ events: [quote(100)] })),
-      click(role('button', { name: 'Copy as JSON' })),
-      Command.expectExact(CopyEvents({ text: JSON.stringify([quote(100)], null, 2) })),
-      Command.resolve(CopyEvents, Message.SucceededCopyEvents())
-    )
-  })
+  it.effect('copying hands the shown rows to the clipboard', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      report(received([quote(100)]))(s)
+        .click(HtmlLocator.role('button', { name: 'Copy as JSON' }))
+        .expectExact(CopyEvents.make({ text: JSON.stringify([quote(100)], null, 2) }))
+        .resolve(CopyEvents, FeedChannelMessage.SucceededCopyEvents())
+    })
+  )
 })
 
 describe('candle chart view', () => {
-  test('an opened chart waits for a subscription', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      expect(text('Set a subscription to load candles.')).toExist(),
-      expect(text('Subscribe to load candles.')).toExist(),
-      expect(label('Candle symbol')).toHaveValue('AAPL{=d}'),
-      expect(role('button', { name: 'Subscribe' })).toBeEnabled()
-    )
-  })
+  const subscribeButton = HtmlLocator.role('button', { name: 'Subscribe' })
 
-  test('subscribing loads candles and then counts them', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      click(role('button', { name: 'Subscribe' })),
-      Command.expectExact(
-        SetCandleSubscription({
-          channelId: '2',
-          generation: 1,
-          subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
-        })
-      ),
-      Command.resolve(
-        SetCandleSubscription,
-        Message.SucceededSetCandleSubscription({ generation: 1 })
-      ),
-      expect(text('AAPL{=d} · 0 candles')).toExist(),
-      expect(text('Loading candles…')).toExist(),
-      Subscription.emit(Message.ReceivedCandles({ generation: 1, candles: candleSeries(1) })),
-      expect(text('AAPL{=d} · 1 candle')).toExist(),
-      expect(text('Loading candles…')).toBeAbsent()
-    )
-  })
+  it.effect('an opened chart waits for a subscription', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.expect(Locator.text('Set a subscription to load candles.'))
+        .toExist()
+        .expect(Locator.text('Subscribe to load candles.'))
+        .toExist()
+        .expect(HtmlLocator.label('Candle symbol'))
+        .toHaveValue('AAPL{=d}')
+        .expect(subscribeButton)
+        .toBeDisabled(false)
+    })
+  )
 
-  test('a count that belongs to the previous subscription is not shown for the next', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      click(role('button', { name: 'Subscribe' })),
-      Command.resolve(
-        SetCandleSubscription,
-        Message.SucceededSetCandleSubscription({ generation: 1 })
-      ),
-      type(label('Candle symbol'), 'MSFT{=d}'),
-      click(role('button', { name: 'Subscribe' })),
-      Command.resolve(
-        SetCandleSubscription,
-        Message.SucceededSetCandleSubscription({ generation: 2 })
-      ),
-      Subscription.emit(Message.ReceivedCandles({ generation: 1, candles: candleSeries(2) })),
-      expect(text('MSFT{=d} · 0 candles')).toExist(),
-      expect(text('Loading candles…')).toExist()
-    )
-  })
+  it.effect('subscribing loads candles and then counts them', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.click(subscribeButton)
+        .expectExact(
+          SetCandleSubscription.make({
+            channelId: '2',
+            generation: 1,
+            subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
+          })
+        )
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.SucceededSetCandleSubscription({ generation: 1 })
+        )
+        .expect(Locator.text('AAPL{=d} · 0 candles'))
+        .toExist()
+        .expect(Locator.text('Loading candles…'))
+        .toExist()
+        .subscription(
+          live(chartProps),
+          FeedChannelMessage.ReceivedCandles({ generation: 1, candles: candleSeries(1) })
+        )
+        .expect(Locator.text('AAPL{=d} · 1 candle'))
+        .toExist()
+        .expect(Locator.text('Loading candles…'))
+        .toBeAbsent()
+    })
+  )
 
-  test('a subscription that could not be set leaves the chart waiting for one', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      click(role('button', { name: 'Subscribe' })),
-      Command.resolve(
-        SetCandleSubscription,
-        Message.FailedSetCandleSubscription({ generation: 1, error: failure('set threw') })
-      ),
-      expect(text('Set a subscription to load candles.')).toExist()
-    )
-  })
+  it.effect('a count that belongs to the previous subscription is not shown for the next', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.click(subscribeButton)
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.SucceededSetCandleSubscription({ generation: 1 })
+        )
+        .type(HtmlLocator.label('Candle symbol'), 'MSFT{=d}')
+        .click(subscribeButton)
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.SucceededSetCandleSubscription({ generation: 2 })
+        )
+        .subscription(
+          live(chartProps),
+          FeedChannelMessage.ReceivedCandles({ generation: 1, candles: candleSeries(2) })
+        )
+        .expect(Locator.text('MSFT{=d} · 0 candles'))
+        .toExist()
+        .expect(Locator.text('Loading candles…'))
+        .toExist()
+    })
+  )
 
-  test('an empty symbol cannot be subscribed', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      type(label('Candle symbol'), ' '),
-      expect(role('button', { name: 'Subscribe' })).toBeDisabled()
-    )
-  })
+  it.effect('a subscription that could not be set leaves the chart waiting for one', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.click(subscribeButton)
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.FailedSetCandleSubscription({
+            generation: 1,
+            error: failure('set threw'),
+          })
+        )
+        .expect(Locator.text('Set a subscription to load candles.'))
+        .toExist()
+    })
+  )
 
-  test('a chart that could not be built says why', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      CustomElement.emit(CandleChart, CandleChart.tag, 'chart-failure', {
+  it.effect('an empty symbol cannot be subscribed', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.type(HtmlLocator.label('Candle symbol'), ' ').expect(subscribeButton).toBeDisabled()
+    })
+  )
+
+  it.effect('the chart is handed the series of the active subscription', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.click(subscribeButton)
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.SucceededSetCandleSubscription({ generation: 1 })
+        )
+        .subscription(
+          live(chartProps),
+          FeedChannelMessage.ReceivedCandles({ generation: 1, candles: candleSeries(2) })
+        )
+      const chart = s.get(Locator.tag(CandleChart.tag))
+      assert.deepStrictEqual(chart.props?.['series'], {
+        generation: 1,
+        subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
+        candles: candleSeries(2),
+      })
+    })
+  )
+
+  it.effect('a chart that could not be built says why', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.fireElement(CandleChart, Locator.tag(CandleChart.tag), 'chart-failure', {
         generation: 0,
         reason: 'canvas unavailable',
-      }),
-      expect(role('alert')).toHaveText('canvas unavailable')
-    )
-  })
+      })
+        .expect(HtmlLocator.role('alert'))
+        .toHaveText('canvas unavailable')
+    })
+  )
 
-  test('a drawing failure is shown over the chart', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      click(role('button', { name: 'Subscribe' })),
-      Command.resolve(
-        SetCandleSubscription,
-        Message.SucceededSetCandleSubscription({ generation: 1 })
-      ),
-      CustomElement.emit(CandleChart, CandleChart.tag, 'chart-failure', {
-        generation: 1,
-        reason: 'bad candle',
-      }),
-      expect(role('alert')).toHaveText('bad candle')
-    )
-  })
+  it.effect('a drawing failure is shown over the chart', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.click(subscribeButton)
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.SucceededSetCandleSubscription({ generation: 1 })
+        )
+        .fireElement(CandleChart, Locator.tag(CandleChart.tag), 'chart-failure', {
+          generation: 1,
+          reason: 'bad candle',
+        })
+        .expect(HtmlLocator.role('alert'))
+        .toHaveText('bad candle')
+    })
+  )
 
-  test('the chart is unmounted when the server closes the channel', () => {
-    scene(
-      { update, view },
-      given(chartModel),
-      Subscription.emit(Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })),
-      expect(role('note')).toHaveText('The channel is closed and accepts no further input.'),
-      expect(label('Candle symbol')).toBeAbsent()
-    )
-  })
+  it.effect('the chart is removed when the server closes the channel', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.subscription(
+        live(chartProps),
+        FeedChannelMessage.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })
+      )
+        .expect(HtmlLocator.role('note'))
+        .toHaveText('The channel is closed and accepts no further input.')
+        .expect(HtmlLocator.label('Candle symbol'))
+        .toBeAbsent()
+        .expect(Locator.tag(CandleChart.tag))
+        .toBeAbsent()
+    })
+  )
 })

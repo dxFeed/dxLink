@@ -1,12 +1,13 @@
+import type { Html } from '@effect/ui/html'
 import { Array, Option } from 'effect'
-import { Submodel } from 'foldkit'
-import type { Html, HtmlBuilder } from 'foldkit/html'
 
 import { Kit, formatLocalTime } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { type Book, type Config, Ladder } from '../domain'
-import { Message } from './message'
-import { Lifecycle, type Model, type Opened } from './model'
+import { DomChannelMessage } from './message'
+import { type DomChannelModel, Lifecycle, type Opened } from './model'
+
+type H = Html.H<DomChannelMessage>
 
 const HEAD_CELL_CLASS = `border-b px-3 py-2 text-right text-xs font-medium ${Kit.DIVIDER_CLASS}`
 
@@ -16,14 +17,13 @@ const BID_CLASS = 'font-semibold text-emerald-600 dark:text-emerald-400'
 
 const ASK_CLASS = 'font-semibold text-red-600 dark:text-red-400'
 
-const sizeCell = (level: Ladder.LadderLevel, h: HtmlBuilder<Message>): Html =>
-  h.td(
-    [h.Class(BODY_CELL_CLASS)],
-    [Option.match(level.maybeSize, { onNone: () => '—', onSome: Ladder.formatNumber })]
-  )
+const SizeCell = (h: H, level: Ladder.LadderLevel) =>
+  h.td
+    .class(BODY_CELL_CLASS)
+    .children(Option.match(level.maybeSize, { onNone: () => '—', onSome: Ladder.formatNumber }))
 
-const priceCell = (level: Ladder.LadderLevel, sideClass: string, h: HtmlBuilder<Message>): Html =>
-  h.td([h.Class(`${BODY_CELL_CLASS} ${sideClass}`)], [Ladder.formatNumber(level.price)])
+const PriceCell = (h: H, level: Ladder.LadderLevel, sideClass: string) =>
+  h.td.class(`${BODY_CELL_CLASS} ${sideClass}`).children(Ladder.formatNumber(level.price))
 
 /** One side of the book as the ladder lays it out. */
 type LadderSide = Readonly<{
@@ -42,35 +42,28 @@ type LadderSide = Readonly<{
  * A row is keyed by its level, so a level keeps its row while its size changes and while
  * other levels enter or leave the book.
  */
-const sideTable = (side: LadderSide, h: HtmlBuilder<Message>): Html => {
-  const priceHead = h.th(
-    [h.Scope('col'), h.Class(`${HEAD_CELL_CLASS} font-bold ${side.priceClass}`)],
-    [side.priceHeader]
-  )
-  const sizeHead = h.th([h.Scope('col'), h.Class(HEAD_CELL_CLASS)], [side.sizeHeader])
+const SideTable = (h: H, side: LadderSide) => {
+  const priceHead = h.th
+    .attr('scope', 'col')
+    .class(`${HEAD_CELL_CLASS} font-bold ${side.priceClass}`)
+    .children(side.priceHeader)
+  const sizeHead = h.th.attr('scope', 'col').class(HEAD_CELL_CLASS).children(side.sizeHeader)
 
-  return h.table(
-    [h.Class('w-full table-fixed border-collapse self-start text-sm')],
-    [
-      h.caption([h.Class('sr-only')], [side.caption]),
-      h.thead(
-        [],
-        [h.tr([], side.pricePosition === 'First' ? [priceHead, sizeHead] : [sizeHead, priceHead])]
-      ),
-      h.tbody(
-        [],
-        Array.map(side.levels, (level) => {
-          const price = priceCell(level, side.priceClass, h)
-          const size = sizeCell(level, h)
+  return h.table.class('w-full table-fixed border-collapse self-start text-sm').children(
+    h.caption.class('sr-only').children(side.caption),
+    h.thead.children(
+      h.tr.children(side.pricePosition === 'First' ? [priceHead, sizeHead] : [sizeHead, priceHead])
+    ),
+    h.tbody.children(
+      Array.map(side.levels, (level) => {
+        const price = PriceCell(h, level, side.priceClass)
+        const size = SizeCell(h, level)
 
-          return h.keyed('tr')(
-            level.key,
-            [],
-            side.pricePosition === 'First' ? [price, size] : [size, price]
-          )
-        })
-      ),
-    ]
+        return h.tr
+          .key(level.key)
+          .children(side.pricePosition === 'First' ? [price, size] : [size, price])
+      })
+    )
   )
 }
 
@@ -80,220 +73,157 @@ const sideTable = (side: LadderSide, h: HtmlBuilder<Message>): Html => {
  * columns read `Bid size | Bid | Ask | Ask size`, and equal row heights put the bid and the
  * ask of the same rank on one line.
  */
-const ladder = (snapshot: Book.DomSnapshot, h: HtmlBuilder<Message>): Html =>
+const LadderView = (h: H, snapshot: Book.DomSnapshot) =>
   Array.isReadonlyArrayEmpty(snapshot.bids) && Array.isReadonlyArrayEmpty(snapshot.asks)
-    ? h.p([h.Class(`text-sm ${Kit.MUTED_TEXT_CLASS}`)], ['Empty book.'])
-    : h.div(
-        [h.Class('overflow-x-auto')],
-        [
-          h.div(
-            [h.Class('grid min-w-80 grid-cols-2')],
-            [
-              sideTable(
-                {
-                  caption: 'Bids',
-                  priceHeader: 'Bid',
-                  sizeHeader: 'Bid size',
-                  priceClass: BID_CLASS,
-                  pricePosition: 'Last',
-                  levels: Ladder.toBidLevels(snapshot.bids),
-                },
-                h
-              ),
-              sideTable(
-                {
-                  caption: 'Asks',
-                  priceHeader: 'Ask',
-                  sizeHeader: 'Ask size',
-                  priceClass: ASK_CLASS,
-                  pricePosition: 'First',
-                  levels: Ladder.toAskLevels(snapshot.asks),
-                },
-                h
-              ),
-            ]
-          ),
-        ]
+    ? h.p.class(`text-sm ${Kit.MUTED_TEXT_CLASS}`).children('Empty book.')
+    : h.div.class('overflow-x-auto').children(
+        h.div.class('grid min-w-80 grid-cols-2').children(
+          SideTable(h, {
+            caption: 'Bids',
+            priceHeader: 'Bid',
+            sizeHeader: 'Bid size',
+            priceClass: BID_CLASS,
+            pricePosition: 'Last',
+            levels: Ladder.toBidLevels(snapshot.bids),
+          }),
+          SideTable(h, {
+            caption: 'Asks',
+            priceHeader: 'Ask',
+            sizeHeader: 'Ask size',
+            priceClass: ASK_CLASS,
+            pricePosition: 'First',
+            levels: Ladder.toAskLevels(snapshot.asks),
+          })
+        )
       )
 
-const definitionRow = (label: string, value: string, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class('flex items-baseline justify-between gap-2 text-xs')],
-    [
-      h.dt([h.Class(Kit.MUTED_TEXT_CLASS)], [label]),
-      h.dd([h.Class('text-right font-semibold')], [value]),
-    ]
+const DefinitionRow = (h: H, label: string, value: string) =>
+  h.div
+    .class('flex items-baseline justify-between gap-2 text-xs')
+    .children(
+      h.dt.class(Kit.MUTED_TEXT_CLASS).children(label),
+      h.dd.class('text-right font-semibold').children(value)
+    )
+
+const AppliedConfiguration = (h: H, applied: Config.AppliedConfig) =>
+  h.div.class('flex flex-col gap-3').children(
+    h.h4.class('text-sm font-semibold').children('Applied by server'),
+    h.dl.class('flex flex-col gap-1.5').children(
+      DefinitionRow(
+        h,
+        'Aggregation period',
+        Option.match(applied.maybeAggregationPeriod, {
+          onNone: () => 'default (server-defined)',
+          onSome: (period) => `${period} s`,
+        })
+      ),
+      DefinitionRow(
+        h,
+        'Depth limit',
+        Option.match(applied.maybeDepthLimit, { onNone: () => '—', onSome: globalThis.String })
+      ),
+      DefinitionRow(h, 'Data format', applied.dataFormat)
+    ),
+    h.div.children(
+      h.span.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children('Order fields'),
+      h.ul
+        .class('mt-1 flex flex-wrap gap-1')
+        .children(
+          Array.map(applied.orderFields, (field) =>
+            h.li.key(field).children(Kit.Chip(h, field, 'Neutral'))
+          )
+        )
+    )
   )
 
-const appliedConfiguration = (applied: Config.AppliedConfig, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-3')],
-    [
-      h.h4([h.Class('text-sm font-semibold')], ['Applied by server']),
-      h.dl(
-        [h.Class('flex flex-col gap-1.5')],
-        [
-          definitionRow(
-            'Aggregation period',
-            Option.match(applied.maybeAggregationPeriod, {
-              onNone: () => 'default (server-defined)',
-              onSome: (period) => `${period} s`,
-            }),
-            h
-          ),
-          definitionRow(
-            'Depth limit',
-            Option.match(applied.maybeDepthLimit, { onNone: () => '—', onSome: globalThis.String }),
-            h
-          ),
-          definitionRow('Data format', applied.dataFormat, h),
-        ]
-      ),
-      h.div(
-        [],
-        [
-          h.span([h.Class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)], ['Order fields']),
-          h.ul(
-            [h.Class('mt-1 flex flex-wrap gap-1')],
-            Array.map(applied.orderFields, (field) =>
-              h.keyed('li')(field, [], [Kit.chip(field, 'Neutral', h)])
-            )
-          ),
-        ]
-      ),
-    ]
-  )
-
-const requestedConfiguration = (
-  channelId: string,
-  opened: Opened,
-  h: HtmlBuilder<Message>
-): Html => {
-  const fieldId = (name: string): string => `dxlink-dom-${channelId}-${name}`
-
-  return h.div(
-    [h.Class('flex flex-col gap-4')],
-    [
-      h.h4([h.Class('text-sm font-semibold')], ['Requested']),
-      h.div(
-        [h.Class('grid grid-cols-1 gap-4 sm:grid-cols-2')],
-        [
-          Kit.textField(
-            {
-              id: fieldId('aggregation-period'),
-              label: 'Aggregation period, s',
-              type: 'number',
-              value: opened.acceptForm.aggregationPeriod,
-              onInput: (value) => Message.UpdatedAcceptAggregationPeriod({ value }),
-              helperText: '0 = none · empty = server default',
-            },
-            h
-          ),
-          Kit.textField(
-            {
-              id: fieldId('depth-limit'),
-              label: 'Depth limit',
-              type: 'number',
-              value: opened.acceptForm.depthLimit,
-              onInput: (value) => Message.UpdatedAcceptDepthLimit({ value }),
-              helperText: '0 = no limit · empty = server default',
-            },
-            h
-          ),
-        ]
-      ),
-      Kit.textField(
-        {
-          id: fieldId('order-fields'),
-          label: 'Accept order fields (comma-separated)',
-          value: opened.acceptForm.orderFields,
-          onInput: (value) => Message.UpdatedAcceptOrderFields({ value }),
-          helperText:
-            'Empty = server default. The server may return fewer fields, or different ones — compare with Order fields under “Applied by server”.',
-        },
-        h
-      ),
-      h.div(
-        [],
-        [
-          Kit.button(
-            {
-              label: 'Apply configuration',
-              variant: 'Primary',
-              onClick: Message.ClickedApplyConfiguration(),
-            },
-            h
-          ),
-        ]
-      ),
-    ]
-  )
-}
-
-const configuration = (channelId: string, opened: Opened, h: HtmlBuilder<Message>): Html =>
-  Kit.accordion(
-    {
-      id: `dxlink-dom-${channelId}-configuration`,
-      title: 'Configuration',
-      isOpen: opened.isConfigurationOpen,
-      onToggle: (isOpen) => Message.ToggledConfiguration({ isOpen }),
-      content: h.div(
-        [h.Class('grid grid-cols-1 gap-5 md:grid-cols-2')],
-        [requestedConfiguration(channelId, opened, h), appliedConfiguration(opened.applied, h)]
-      ),
-    },
-    h
-  )
-
-const orderBook = (maybeSnapshot: Option.Option<Book.DomSnapshot>, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [],
-    [
-      h.div(
-        [h.Class('mb-2 flex items-baseline justify-between gap-2')],
-        [
-          h.h4([h.Class('text-sm font-semibold')], ['Order book']),
-          Option.match(maybeSnapshot, {
-            onNone: () => h.empty,
-            onSome: (snapshot) =>
-              h.span(
-                [h.Class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)],
-                [`Last update ${formatLocalTime(snapshot.time)}`]
-              ),
-          }),
-        ]
-      ),
-      Option.match(maybeSnapshot, {
-        onNone: () =>
-          h.p([h.Class(`text-sm ${Kit.MUTED_TEXT_CLASS}`)], ['Waiting for the first snapshot…']),
-        onSome: (snapshot) => ladder(snapshot, h),
+const RequestedConfiguration = (h: H, opened: Opened) =>
+  h.div.class('flex flex-col gap-4').children(
+    h.h4.class('text-sm font-semibold').children('Requested'),
+    h.div.class('grid grid-cols-1 gap-4 sm:grid-cols-2').children(
+      Kit.TextField(h, {
+        id: h.id('aggregation-period'),
+        label: 'Aggregation period, s',
+        type: 'number',
+        value: opened.acceptForm.aggregationPeriod,
+        onInput: (value) => DomChannelMessage.UpdatedAcceptAggregationPeriod({ value }),
+        helperText: '0 = none · empty = server default',
       }),
-    ]
+      Kit.TextField(h, {
+        id: h.id('depth-limit'),
+        label: 'Depth limit',
+        type: 'number',
+        value: opened.acceptForm.depthLimit,
+        onInput: (value) => DomChannelMessage.UpdatedAcceptDepthLimit({ value }),
+        helperText: '0 = no limit · empty = server default',
+      })
+    ),
+    Kit.TextField(h, {
+      id: h.id('order-fields'),
+      label: 'Accept order fields (comma-separated)',
+      value: opened.acceptForm.orderFields,
+      onInput: (value) => DomChannelMessage.UpdatedAcceptOrderFields({ value }),
+      helperText:
+        'Empty = server default. The server may return fewer fields, or different ones — compare with Order fields under “Applied by server”.',
+    }),
+    h.div.children(
+      Kit.Button(h, {
+        label: 'Apply configuration',
+        variant: 'Primary',
+        onClick: DomChannelMessage.ClickedApplyConfiguration(),
+      })
+    )
   )
 
-const openedView = (channelId: string, opened: Opened, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-4')],
-    [configuration(channelId, opened, h), orderBook(opened.maybeSnapshot, h)]
+const Configuration = (h: H, opened: Opened) =>
+  Kit.Accordion(h, {
+    id: h.id('configuration'),
+    title: 'Configuration',
+    open: opened.isConfigurationOpen,
+    onToggle: (open) => DomChannelMessage.ToggledConfiguration({ open }),
+    children: [
+      h.div
+        .class('grid grid-cols-1 gap-5 md:grid-cols-2')
+        .children(RequestedConfiguration(h, opened), AppliedConfiguration(h, opened.applied)),
+    ],
+  })
+
+const OrderBook = (h: H, maybeSnapshot: Option.Option<Book.DomSnapshot>) =>
+  h.div.children(
+    h.div.class('mb-2 flex items-baseline justify-between gap-2').children(
+      h.h4.class('text-sm font-semibold').children('Order book'),
+      Option.match(maybeSnapshot, {
+        onNone: () => null,
+        onSome: (snapshot) =>
+          h.span
+            .class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)
+            .children(`Last update ${formatLocalTime(snapshot.time)}`),
+      })
+    ),
+    Option.match(maybeSnapshot, {
+      onNone: () =>
+        h.p.class(`text-sm ${Kit.MUTED_TEXT_CLASS}`).children('Waiting for the first snapshot…'),
+      onSome: (snapshot) => LadderView(h, snapshot),
+    })
   )
+
+const OpenedView = (h: H, opened: Opened) =>
+  h.div
+    .class('flex flex-col gap-4')
+    .children(Configuration(h, opened), OrderBook(h, opened.maybeSnapshot))
 
 /**
  * The body of a DOM channel's card. The configuration form and the order book exist only
  * for an opened channel; every other state of the channel is a line saying which it is.
  */
-export const view = Submodel.defineView<Model, Message>((model, h) =>
+export const DomChannelBody = (h: H, model: DomChannelModel) =>
   Lifecycle.match(model.lifecycle, {
-    Opening: () => Kit.notice('Opening the channel…', 'Neutral', h),
-    Opened: (opened) => openedView(model.channelId, opened, h),
+    Opening: () => Kit.Notice(h, 'Opening the channel…', 'Neutral'),
+    Opened: (opened) => OpenedView(h, opened),
     FailedToOpen: () =>
-      Kit.notice('The channel could not be opened. See the errors of this channel.', 'Danger', h),
+      Kit.Notice(h, 'The channel could not be opened. See the errors of this channel.', 'Danger'),
     Closed: ({ maybeSnapshot }) =>
-      h.div(
-        [],
-        [
-          Kit.notice('The channel is closed.', 'Neutral', h),
-          Option.isSome(maybeSnapshot) ? orderBook(maybeSnapshot, h) : h.empty,
-        ]
+      h.div.children(
+        Kit.Notice(h, 'The channel is closed.', 'Neutral'),
+        Option.isSome(maybeSnapshot) ? OrderBook(h, maybeSnapshot) : null
       ),
   })
-)

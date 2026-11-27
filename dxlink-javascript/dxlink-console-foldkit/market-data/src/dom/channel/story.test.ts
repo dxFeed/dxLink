@@ -1,33 +1,24 @@
-import { Option, Schema } from 'effect'
-import { Command, given, message, model, story } from 'foldkit/story'
-import { describe, expect, test } from 'vitest'
+import { Story } from '@effect/ui/testing'
+import { assert, describe, expect, it } from '@effect/vitest'
+import { Effect, Option, Schema } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
+import { ChannelCard } from '@dxfeed/dxlink-console-foldkit-core'
 
-import type { Config } from '../domain'
 import { ConfigureDomChannel } from './command'
-import { Message } from './message'
+import { DomChannelNoDeps } from './component'
+import {
+  applied,
+  failure,
+  openedModel,
+  openingModel,
+  props,
+  succeededOpen,
+} from './channel.fixture'
+import { DomChannelMessage } from './message'
 import { Lifecycle } from './model'
 import { summarize } from './summary'
-import { clearErrors, close, init, update } from './update'
-
-const config = { symbol: 'AAPL', source: 'ntv, glbx', feed: '', space: '' }
-
-const applied: Config.AppliedConfig = {
-  maybeAggregationPeriod: Option.some(1),
-  maybeDepthLimit: Option.some(10),
-  dataFormat: 'FULL',
-  orderFields: ['price', 'size'],
-}
-
-const channelInit = init({ channelId: '7', config })
-
-const succeededOpen = Message.SucceededOpenDomChannel({
-  protocolChannelId: 3,
-  parameters: { symbol: 'AAPL', sources: 'ntv, glbx' },
-  channelState: DXLinkChannelState.OPENED,
-  applied,
-})
+import { closeLifecycle, initDomChannel } from './update'
 
 const opened = Lifecycle.Opened({
   protocolChannelId: 3,
@@ -39,22 +30,36 @@ const opened = Lifecycle.Opened({
   isConfigurationOpen: false,
 })
 
-const openedModel = update(channelInit.model, succeededOpen).model
-
-const closedModel = close(openedModel)
-
 const snapshot = { time: 2, bids: [], asks: [{ price: 2, maybeSize: Option.some(2) }] }
 
-const failure = { type: 'UNKNOWN', message: 'boom', time: '10:00' }
+const closedRecord = (maybeProtocolChannelId: Option.Option<number>) =>
+  Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId })
 
 describe('channel', () => {
-  test('a new channel is opening, and starts no Command to open itself', () => {
-    expect(channelInit.model.lifecycle).toEqual(Lifecycle.Opening())
-    expect(channelInit.commands).toBeUndefined()
+  it.effect('a new channel is opening, runs its live side and starts no Command', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+
+      assert.deepStrictEqual(s.model.lifecycle, Lifecycle.Opening())
+      assert.deepStrictEqual(s.model.maybeConfig, Option.some(props.config))
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Open({ isExpanded: true, isErrorListOpen: false })
+      )
+      assert.deepStrictEqual(s.pending, [])
+      assert.deepStrictEqual(s.subscriptions, ['live:"7"'])
+    })
+  )
+
+  it('a config that cannot be read is held as None, for the live side to report', () => {
+    assert.deepStrictEqual(
+      initDomChannel({ channelId: '7', config: { symbol: 1 } }).maybeConfig,
+      Option.none()
+    )
   })
 
-  test('an opening channel reports that it is opening', () => {
-    expect(summarize(channelInit.model)).toEqual({
+  it('an opening channel reports that it is opening', () => {
+    expect(summarize(openingModel)).toEqual({
       subtitle: 'DOM · AAPL',
       maybeStatus: Option.some({ label: 'opening', tone: 'Warning' }),
       maybeChannelId: Option.none(),
@@ -63,11 +68,17 @@ describe('channel', () => {
     })
   })
 
-  test('a channel that opened holds what the server answered and a fresh form', () => {
-    expect(openedModel.lifecycle).toEqual(opened)
-  })
+  it.effect('a channel that opened holds what the server answered and a fresh form', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.send(succeededOpen)
 
-  test('an opened channel reports its protocol id, parameters and status', () => {
+      assert.deepStrictEqual(s.model.lifecycle, opened)
+      assert.deepStrictEqual(s.subscriptions, ['live:"7"'])
+    })
+  )
+
+  it('an opened channel reports its protocol id, parameters and status', () => {
     expect(summarize(openedModel)).toEqual({
       subtitle: 'DOM · AAPL',
       maybeStatus: Option.some({ label: 'streaming', tone: 'Success' }),
@@ -77,270 +88,311 @@ describe('channel', () => {
     })
   })
 
-  test('a protocol closure preserves the channel id and refuses configuration', () => {
-    const ended = update(
-      openedModel,
-      Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })
-    ).model
-    expect(ended.lifecycle).toEqual(
-      Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.some(3) })
-    )
-    expect(update(ended, Message.ClickedApplyConfiguration()).commands).toBeUndefined()
-  })
+  it.effect(
+    'a protocol closure preserves the channel id, stops the live side and refuses configuration',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(DomChannelNoDeps, props)
+        s.given(openedModel).send(
+          DomChannelMessage.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED })
+        )
 
-  test('a channel that failed to open says so and says why', () => {
-    story(
-      update,
-      given(channelInit.model),
-      message(
-        Message.FailedOpenDomChannel({
+        assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.some(3)))
+        assert.deepStrictEqual(s.subscriptions, [])
+        s.send(DomChannelMessage.ClickedApplyConfiguration()).expectNone()
+      })
+  )
+
+  it.effect('a channel that failed to open says so and says why', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.send(
+        DomChannelMessage.FailedOpenDomChannel({
           error: { type: 'UNKNOWN', message: 'no connection', time: '10:00' },
         })
-      ),
-      model((next) => {
-        expect(next.lifecycle).toEqual(Lifecycle.FailedToOpen())
-        expect(next.errorLog.errors).toEqual([
-          { id: 1, type: 'UNKNOWN', message: 'no connection', time: '10:00' },
-        ])
-        expect(summarize(next).maybeStatus).toEqual(
-          Option.some({ label: 'failed', tone: 'Danger' })
+      )
+
+      assert.deepStrictEqual(s.model.lifecycle, Lifecycle.FailedToOpen())
+      assert.deepStrictEqual(s.model.errorLog.errors, [
+        { id: 1, type: 'UNKNOWN', message: 'no connection', time: '10:00' },
+      ])
+      assert.deepStrictEqual(
+        summarize(s.model).maybeStatus,
+        Option.some({ label: 'failed', tone: 'Danger' })
+      )
+      assert.deepStrictEqual(summarize(s.model).maybeChannelId, Option.none())
+      assert.deepStrictEqual(s.subscriptions, [])
+    })
+  )
+
+  it.effect('a channel that failed to open takes no configuration and no events', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.send(DomChannelMessage.FailedOpenDomChannel({ error: failure }))
+        .send(DomChannelMessage.UpdatedAcceptDepthLimit({ value: '5' }))
+        .send(DomChannelMessage.ReceivedSnapshot({ snapshot }))
+        .send(DomChannelMessage.ClickedApplyConfiguration())
+        .expectNone()
+
+      assert.deepStrictEqual(s.model.lifecycle, Lifecycle.FailedToOpen())
+    })
+  )
+
+  it.effect('a snapshot replaces the book', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(
+          DomChannelMessage.ReceivedSnapshot({
+            snapshot: { time: 1, bids: [{ price: 1, maybeSize: Option.some(1) }], asks: [] },
+          })
         )
-        expect(summarize(next).maybeChannelId).toEqual(Option.none())
-      })
-    )
-  })
+        .send(DomChannelMessage.ReceivedSnapshot({ snapshot }))
 
-  test('a channel that failed to open takes no configuration and no events', () => {
-    story(
-      update,
-      given(channelInit.model),
-      message(Message.FailedOpenDomChannel({ error: failure })),
-      message(Message.UpdatedAcceptDepthLimit({ value: '5' })),
-      message(Message.ReceivedSnapshot({ snapshot })),
-      message(Message.ClickedApplyConfiguration()),
-      Command.expectNone(),
-      model((next) => {
-        expect(next.lifecycle).toEqual(Lifecycle.FailedToOpen())
+      assert.deepStrictEqual(s.model.lifecycle, {
+        ...opened,
+        maybeSnapshot: Option.some(snapshot),
       })
-    )
-  })
+    })
+  )
 
-  test('a snapshot replaces the book', () => {
-    story(
-      update,
-      given(openedModel),
-      message(
-        Message.ReceivedSnapshot({
-          snapshot: { time: 1, bids: [{ price: 1, maybeSize: Option.some(1) }], asks: [] },
-        })
-      ),
-      message(Message.ReceivedSnapshot({ snapshot })),
-      model((next) => {
-        expect(next.lifecycle).toEqual({ ...opened, maybeSnapshot: Option.some(snapshot) })
+  it.effect('the protocol state of an opened channel follows the client', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel).send(
+        DomChannelMessage.ChangedChannelState({ channelState: DXLinkChannelState.REQUESTED })
+      )
+
+      assert.deepStrictEqual(s.model.lifecycle, {
+        ...opened,
+        channelState: DXLinkChannelState.REQUESTED,
       })
-    )
-  })
+      assert.deepStrictEqual(
+        summarize(s.model).maybeStatus,
+        Option.some({ label: 'opening', tone: 'Warning' })
+      )
+    })
+  )
 
-  test('the protocol state of an opened channel follows the client', () => {
-    story(
-      update,
-      given(openedModel),
-      message(Message.ChangedChannelState({ channelState: DXLinkChannelState.REQUESTED })),
-      model((next) => {
-        expect(next.lifecycle).toEqual({ ...opened, channelState: DXLinkChannelState.REQUESTED })
-        expect(summarize(next).maybeStatus).toEqual(
-          Option.some({ label: 'opening', tone: 'Warning' })
-        )
-      })
-    )
-  })
-
-  test('a number that is not finite is not a Message', () => {
-    expect(
-      Schema.is(Message)({
+  it('a number that is not finite is not a message', () => {
+    assert.isFalse(
+      Schema.is(DomChannelMessage)({
         _tag: 'ReceivedSnapshot',
         snapshot: { time: Number.NaN, bids: [], asks: [] },
       })
-    ).toBe(false)
-  })
-
-  test('errors are logged newest first and can be cleared', () => {
-    story(
-      update,
-      given(openedModel),
-      message(
-        Message.ReportedChannelError({
-          error: { type: 'BAD_ACTION', message: 'first', time: '10:00' },
-        })
-      ),
-      message(
-        Message.ReportedChannelError({
-          error: { type: 'TIMEOUT', message: 'second', time: '10:01' },
-        })
-      ),
-      model((next) => {
-        expect(next.errorLog.errors.map((error) => error.message)).toEqual(['second', 'first'])
-        expect(clearErrors(next).errorLog.errors).toEqual([])
-      })
     )
   })
 
-  test('applying sends what was typed; blanks ask for the server default', () => {
-    story(
-      update,
-      given(openedModel),
-      message(Message.UpdatedAcceptAggregationPeriod({ value: '0' })),
-      message(Message.UpdatedAcceptOrderFields({ value: 'price size, time' })),
-      message(Message.ClickedApplyConfiguration()),
-      Command.expectExact(
-        ConfigureDomChannel({
-          channelId: '7',
-          maybeAggregationPeriod: Option.some(0),
-          maybeDepthLimit: Option.none(),
-          maybeOrderFields: Option.some(['price', 'size', 'time']),
-        })
-      ),
-      Command.resolve(ConfigureDomChannel, Message.SucceededConfigureDomChannel()),
-      model((next) => {
-        expect(next.errorLog.errors).toEqual([])
-      })
-    )
-  })
+  it.effect('errors are logged newest first and can be cleared', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(
+          DomChannelMessage.ReportedChannelError({
+            error: { type: 'BAD_ACTION', message: 'first', time: '10:00' },
+          })
+        )
+        .send(
+          DomChannelMessage.ReportedChannelError({
+            error: { type: 'TIMEOUT', message: 'second', time: '10:01' },
+          })
+        )
 
-  test('blank order fields are left to the server', () => {
-    story(
-      update,
-      given(openedModel),
-      message(Message.UpdatedAcceptOrderFields({ value: '  ' })),
-      message(Message.ClickedApplyConfiguration()),
-      Command.expectExact(
-        ConfigureDomChannel({
-          channelId: '7',
-          maybeAggregationPeriod: Option.none(),
-          maybeDepthLimit: Option.none(),
-          maybeOrderFields: Option.none(),
-        })
-      ),
-      Command.resolve(ConfigureDomChannel, Message.SucceededConfigureDomChannel())
-    )
-  })
-
-  test('a configuration that could not be sent is logged and leaves the channel opened', () => {
-    story(
-      update,
-      given(openedModel),
-      message(Message.ClickedApplyConfiguration()),
-      Command.resolve(ConfigureDomChannel, Message.FailedConfigureDomChannel({ error: failure })),
-      model((next) => {
-        expect(next.lifecycle).toEqual(opened)
-        expect(next.errorLog.errors).toEqual([{ id: 1, ...failure }])
-      })
-    )
-  })
-
-  test('the server answer replaces the applied configuration', () => {
-    const answered = { ...applied, maybeDepthLimit: Option.some(5) }
-
-    story(
-      update,
-      given(openedModel),
-      message(Message.ChangedAppliedConfig({ applied: answered })),
-      model((next) => {
-        expect(next.lifecycle).toEqual({ ...opened, applied: answered })
-      })
-    )
-  })
-
-  test('closing leaves a closed record', () => {
-    const closed = close(openedModel)
-
-    expect(closed.lifecycle).toEqual(
-      Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.some(3) })
-    )
-    expect(summarize(closed)).toEqual({
-      subtitle: 'DOM · AAPL',
-      maybeStatus: Option.some({ label: 'closed', tone: 'Neutral' }),
-      maybeChannelId: Option.some(3),
-      parameters: {},
-      errors: [],
+      assert.deepStrictEqual(
+        s.model.errorLog.errors.map((error) => error.message),
+        ['second', 'first']
+      )
+      s.send(DomChannelMessage.RequestedOpenCardErrors()).send(
+        DomChannelMessage.ClickedClearCardErrors()
+      )
+      assert.deepStrictEqual(s.model.errorLog.errors, [])
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Open({ isExpanded: true, isErrorListOpen: false })
+      )
     })
-  })
+  )
 
-  test('a channel closed before it opened has no protocol id', () => {
-    expect(close(channelInit.model).lifecycle).toEqual(
-      Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.none() })
-    )
-  })
-
-  test('closing a closed channel keeps its record', () => {
-    expect(close(closedModel)).toEqual(closedModel)
-  })
-
-  test('the Configuration section opens and collapses, keeping the form', () => {
-    story(
-      update,
-      given(openedModel),
-      message(Message.UpdatedAcceptDepthLimit({ value: '5' })),
-      message(Message.ToggledConfiguration({ isOpen: true })),
-      model((next) => {
-        expect(next.lifecycle).toEqual({
-          ...opened,
-          acceptForm: { ...opened.acceptForm, depthLimit: '5' },
-          isConfigurationOpen: true,
-        })
-      }),
-      message(Message.ToggledConfiguration({ isOpen: false })),
-      model((next) => {
-        expect(next.lifecycle).toEqual({
-          ...opened,
-          acceptForm: { ...opened.acceptForm, depthLimit: '5' },
-        })
-      })
-    )
-  })
-
-  test('a late event does not move a closed channel back to opened', () => {
-    story(
-      update,
-      given(closedModel),
-      message(Message.ChangedChannelState({ channelState: DXLinkChannelState.OPENED })),
-      message(Message.ReceivedSnapshot({ snapshot })),
-      message(Message.ChangedAppliedConfig({ applied })),
-      message(Message.ToggledConfiguration({ isOpen: true })),
-      message(Message.UpdatedAcceptDepthLimit({ value: '5' })),
-      message(Message.ClickedApplyConfiguration()),
-      Command.expectNone(),
-      model((next) => {
-        expect(next).toEqual(closedModel)
-      })
-    )
-  })
-
-  test('an open result that arrives after the card was closed leaves the record closed', () => {
-    story(
-      update,
-      given(close(channelInit.model)),
-      message(succeededOpen),
-      Command.expectNone(),
-      model((next) => {
-        expect(next.lifecycle).toEqual(
-          Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.none() })
+  it.effect('applying sends what was typed; blanks ask for the server default', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(DomChannelMessage.UpdatedAcceptAggregationPeriod({ value: '0' }))
+        .send(DomChannelMessage.UpdatedAcceptOrderFields({ value: 'price size, time' }))
+        .send(DomChannelMessage.ClickedApplyConfiguration())
+        .expectExact(
+          ConfigureDomChannel.make({
+            channelId: '7',
+            maybeAggregationPeriod: Option.some(0),
+            maybeDepthLimit: Option.none(),
+            maybeOrderFields: Option.some(['price', 'size', 'time']),
+          })
         )
+        .resolve(ConfigureDomChannel, DomChannelMessage.SucceededConfigureDomChannel())
+
+      assert.deepStrictEqual(s.model.errorLog.errors, [])
+    })
+  )
+
+  it.effect('blank order fields are left to the server', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(DomChannelMessage.UpdatedAcceptOrderFields({ value: '  ' }))
+        .send(DomChannelMessage.ClickedApplyConfiguration())
+        .expectExact(
+          ConfigureDomChannel.make({
+            channelId: '7',
+            maybeAggregationPeriod: Option.none(),
+            maybeDepthLimit: Option.none(),
+            maybeOrderFields: Option.none(),
+          })
+        )
+        .resolve(ConfigureDomChannel, DomChannelMessage.SucceededConfigureDomChannel())
+    })
+  )
+
+  it.effect('a configuration that could not be sent is logged and leaves the channel opened', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(DomChannelMessage.ClickedApplyConfiguration())
+        .resolve(
+          ConfigureDomChannel,
+          DomChannelMessage.FailedConfigureDomChannel({ error: failure })
+        )
+
+      assert.deepStrictEqual(s.model.lifecycle, opened)
+      assert.deepStrictEqual(s.model.errorLog.errors, [{ id: 1, ...failure }])
+    })
+  )
+
+  it.effect('the server answer replaces the applied configuration', () =>
+    Effect.gen(function* () {
+      const answered = { ...applied, maybeDepthLimit: Option.some(5) }
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel).send(DomChannelMessage.ChangedAppliedConfig({ applied: answered }))
+
+      assert.deepStrictEqual(s.model.lifecycle, { ...opened, applied: answered })
+    })
+  )
+
+  it.effect('closing the card leaves a closed record and stops the live side', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel).send(DomChannelMessage.ClickedCloseCard())
+
+      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.some(3)))
+      assert.deepStrictEqual(s.subscriptions, [])
+      expect(summarize(s.model)).toEqual({
+        subtitle: 'DOM · AAPL',
+        maybeStatus: Option.some({ label: 'closed', tone: 'Neutral' }),
+        maybeChannelId: Option.some(3),
+        parameters: {},
+        errors: [],
       })
-    )
+    })
+  )
+
+  it.effect('a channel closed before it opened has no protocol id', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.send(DomChannelMessage.ClickedCloseCard())
+
+      assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.none()))
+    })
+  )
+
+  it('closing a closed channel keeps its record', () => {
+    const closed = closeLifecycle(openedModel.lifecycle)
+
+    assert.deepStrictEqual(closeLifecycle(closed), closed)
   })
 
-  test('an open that fails after the card was closed is logged and stays closed', () => {
-    story(
-      update,
-      given(close(channelInit.model)),
-      message(Message.FailedOpenDomChannel({ error: failure })),
-      model((next) => {
-        expect(next.lifecycle).toEqual(
-          Lifecycle.Closed({ maybeSnapshot: Option.none(), maybeProtocolChannelId: Option.none() })
-        )
-        expect(next.errorLog.errors).toEqual([{ id: 1, ...failure }])
+  it.effect('collapsing the card keeps its live side running', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel).send(DomChannelMessage.ClickedToggleCard())
+
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Open({ isExpanded: false, isErrorListOpen: false })
+      )
+      assert.deepStrictEqual(s.subscriptions, ['live:"7"'])
+    })
+  )
+
+  it.effect('a defect of the live side closes the card and is logged', () =>
+    Effect.gen(function* () {
+      const error = { type: 'CHANNEL_FAILED', message: 'Channel 7: boom', time: '10:00' }
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel).send(DomChannelMessage.FailedConnector({ error }))
+
+      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.some(3)))
+      assert.deepStrictEqual(s.model.errorLog.errors, [{ id: 1, ...error }])
+      assert.deepStrictEqual(s.subscriptions, [])
+    })
+  )
+
+  it.effect('the Configuration section opens and collapses, keeping the form', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(DomChannelMessage.UpdatedAcceptDepthLimit({ value: '5' }))
+        .send(DomChannelMessage.ToggledConfiguration({ open: true }))
+
+      assert.deepStrictEqual(s.model.lifecycle, {
+        ...opened,
+        acceptForm: { ...opened.acceptForm, depthLimit: '5' },
+        isConfigurationOpen: true,
       })
-    )
-  })
+
+      s.send(DomChannelMessage.ToggledConfiguration({ open: false }))
+      assert.deepStrictEqual(s.model.lifecycle, {
+        ...opened,
+        acceptForm: { ...opened.acceptForm, depthLimit: '5' },
+      })
+    })
+  )
+
+  it.effect('a late event does not move a closed channel back to opened', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel).send(DomChannelMessage.ClickedCloseCard())
+      const closed = s.model
+
+      s.send(DomChannelMessage.ChangedChannelState({ channelState: DXLinkChannelState.OPENED }))
+        .send(DomChannelMessage.ReceivedSnapshot({ snapshot }))
+        .send(DomChannelMessage.ChangedAppliedConfig({ applied }))
+        .send(DomChannelMessage.ToggledConfiguration({ open: true }))
+        .send(DomChannelMessage.UpdatedAcceptDepthLimit({ value: '5' }))
+        .send(DomChannelMessage.ClickedApplyConfiguration())
+        .expectNone()
+
+      assert.deepStrictEqual(s.model, closed)
+    })
+  )
+
+  it.effect('an open result that arrives after the card was closed leaves the record closed', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.send(DomChannelMessage.ClickedCloseCard()).send(succeededOpen).expectNone()
+
+      assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.none()))
+    })
+  )
+
+  it.effect('an open that fails after the card was closed is logged and stays closed', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.send(DomChannelMessage.ClickedCloseCard()).send(
+        DomChannelMessage.FailedOpenDomChannel({ error: failure })
+      )
+
+      assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.none()))
+      assert.deepStrictEqual(s.model.errorLog.errors, [{ id: 1, ...failure }])
+    })
+  )
 })

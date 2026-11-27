@@ -1,14 +1,13 @@
-import { Candle } from '../domain/candles'
+import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
-import { defineMessageUnion } from 'foldkit/message'
 
 import { ReportedError } from '@dxfeed/dxlink-console-foldkit-core'
-import { Combobox, Listbox, RadioGroup, Tabs } from '@foldkit/ui'
 
+import { Candle } from '../domain/candles'
 import { Feed } from '../domain'
-import { AppliedConfig, ChannelState } from './model'
+import { AppliedConfig, ChannelState, DataFormatChoice } from './model'
 
-export const Message = defineMessageUnion({
+export const FeedChannelMessage = UiSchema.TaggedEnum({
   SucceededOpenChannel: {
     channelState: ChannelState,
     protocolChannelId: Schema.Finite,
@@ -17,11 +16,23 @@ export const Message = defineMessageUnion({
   FailedOpenChannel: { error: ReportedError },
   ChangedChannelState: { channelState: ChannelState },
   ReportedChannelError: { error: ReportedError },
+  /** The channel's live side failed outright, rather than reporting a failure. */
+  FailedConnector: { error: ReportedError },
 
-  GotSubscriptionKindRadioGroupMessage: { message: RadioGroup.Message },
-  GotSubscriptionTypeComboboxMessage: { message: Combobox.Message },
+  ClickedToggleCard: {},
+  ClickedCloseCard: {},
+  ClickedClearCardErrors: {},
+  RequestedOpenCardErrors: {},
+  RequestedCloseCardErrors: {},
+
+  PickedSubscriptionKind: { kind: Feed.SubscriptionKind },
+  UpdatedSubscriptionType: { value: Schema.String },
+  RequestedOpenSubscriptionTypeCombobox: {},
+  RequestedCloseSubscriptionTypeCombobox: {},
   UpdatedSubscriptionSymbol: { value: Schema.String },
-  GotSubscriptionSourceComboboxMessage: { message: Combobox.Message },
+  UpdatedSubscriptionSource: { value: Schema.String },
+  RequestedOpenSubscriptionSourceCombobox: {},
+  RequestedCloseSubscriptionSourceCombobox: {},
   UpdatedSubscriptionFromTime: { value: Schema.String },
   SubmittedSubscription: {},
   ClickedRemoveSubscription: { key: Schema.String },
@@ -33,10 +44,14 @@ export const Message = defineMessageUnion({
   SucceededClearSubscriptions: {},
   FailedClearSubscriptions: { error: ReportedError },
 
-  ToggledConfiguration: { isOpen: Schema.Boolean },
+  ToggledConfiguration: { open: Schema.Boolean },
   UpdatedAggregationPeriod: { value: Schema.String },
-  GotDataFormatListboxMessage: { message: Listbox.Message },
-  GotFieldRowTypeComboboxMessage: { rowId: Schema.Finite, message: Combobox.Message },
+  RequestedOpenDataFormatSelect: {},
+  RequestedCloseDataFormatSelect: {},
+  PickedDataFormatSelectChoice: { dataFormat: DataFormatChoice },
+  UpdatedFieldRowType: { rowId: Schema.Finite, value: Schema.String },
+  RequestedOpenFieldRowTypeCombobox: { rowId: Schema.Finite },
+  RequestedCloseFieldRowTypeCombobox: { rowId: Schema.Finite },
   UpdatedFieldRowFields: { rowId: Schema.Finite, value: Schema.String },
   ClickedRemoveFieldRow: { rowId: Schema.Finite },
   ClickedAddFieldRow: {},
@@ -46,7 +61,7 @@ export const Message = defineMessageUnion({
   ChangedAppliedConfig: { applied: AppliedConfig },
 
   ReceivedEvents: { events: Schema.Array(Feed.FeedEvent) },
-  GotEventTypeTabsMessage: { message: Tabs.Message },
+  SelectedEventTypeTab: { type: Schema.String },
   ClickedTogglePause: {},
   ClickedClearEvents: {},
   ClickedCopyEvents: {},
@@ -62,4 +77,4 @@ export const Message = defineMessageUnion({
   ReceivedCandles: { generation: Schema.Finite, candles: Schema.Array(Candle) },
   FailedDrawCandles: { generation: Schema.Finite, reason: Schema.String },
 })
-export type Message = typeof Message.Type
+export type FeedChannelMessage = typeof FeedChannelMessage.Type

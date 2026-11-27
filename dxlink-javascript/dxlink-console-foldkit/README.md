@@ -1,6 +1,6 @@
-# dxLink Debug Console on Foldkit
+# dxLink Debug Console on Effect UI
 
-A protocol debug console for dxLink built on [Foldkit](https://foldkit.dev): open a WebSocket
+A protocol debug console for dxLink built on [Effect UI](https://ui.effect.website): open a WebSocket
 connection, authorize, open FEED and DOM channels, and inspect what the protocol actually sends
 back. Point it at a set of protobuf service definitions and it will call any RPC method in them
 too.
@@ -10,8 +10,10 @@ same package layout — `core`, `market-data`, `rpc` and the `app` that composes
 is offered by the React console only. All four packages here are private: nothing is published,
 and the app is run locally or built into static files a dxLink server can serve.
 
-Design is in [ARCHITECTURE.md](./ARCHITECTURE.md); Foldkit's conventions are in
-[FOLDKIT.md](./FOLDKIT.md).
+Design is in [ARCHITECTURE.md](./ARCHITECTURE.md); Effect UI's conventions are in its own guide,
+`node_modules/@effect/ui/AGENTS.md`. Effect UI is in public preview and is not on npm: the packages
+install `@effect/ui`, `@effect/ui-kit` and `@effect/ui-devtools` from a pkg.pr.new snapshot pinned
+to one commit.
 
 ## Running
 
@@ -30,8 +32,8 @@ consumed from its `build/` output, which is why it is built first.
 The connection form is pre-filled with the shared dev relay in development, and with a URL
 derived from `window.location` in production builds — see [Configuration](#configuration).
 
-Foldkit DevTools are part of a development build: the overlay in the corner of the page lists
-every Message with the Model before and after it.
+Effect UI DevTools are part of a development build: the inspector in the corner of the page lists
+every Message with the Model after it and what changed.
 
 ## Checks
 
@@ -39,9 +41,9 @@ every Message with the Model before and after it.
 pnpm turbo run build lint test typecheck --filter './dxlink-console-foldkit/*'
 ```
 
-`lint` is `oxlint` with the `@foldkit/oxlint-plugin` rules, followed by the Effect language
-service's `recommended` diagnostics (`@effect/tsgo`) with warnings treated as errors; `test` is Vitest with Foldkit's
-Story and Scene helpers, which drive `update` and the rendered view without a browser.
+`lint` is `oxlint`, followed by the Effect language service's `recommended` diagnostics
+(`@effect/tsgo`) with warnings treated as errors; `test` is Vitest with Effect UI's Story, Scene
+and Play helpers, which drive `update`, the rendered view and the runtime without a browser.
 Formatting is the repository's Prettier (`pnpm run format`).
 
 ## Endpoints

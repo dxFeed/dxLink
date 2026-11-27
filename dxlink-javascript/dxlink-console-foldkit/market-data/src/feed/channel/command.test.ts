@@ -1,20 +1,34 @@
-import { Effect, MutableRef } from 'effect'
+import { Effect, Layer, MutableRef } from 'effect'
 import { describe, expect, test } from 'vitest'
 
 import { DXLinkFeed, DXLinkWebSocketClient, FeedContract } from '@dxfeed/dxlink-api'
 
 import { Candles, Feed } from '../domain'
-import { FeedLive, feedLayer } from '../live/service'
+import { FeedHandles } from '../live/service'
 import {
   AddSubscription,
   ClearSubscriptions,
   ConfigureFeed,
   RemoveSubscription,
   SetCandleSubscription,
+  feedCommandsLayer,
 } from './command'
 
-const run = <A>(effect: Effect.Effect<A, never, FeedLive>): Promise<A> =>
-  Effect.runPromise(Effect.provide(effect, feedLayer))
+const run = <A>(
+  effect: Effect.Effect<
+    A,
+    never,
+    | FeedHandles
+    | AddSubscription
+    | RemoveSubscription
+    | ClearSubscriptions
+    | ConfigureFeed
+    | SetCandleSubscription
+  >
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.provide(effect, feedCommandsLayer.pipe(Layer.provideMerge(FeedHandles.layer)))
+  )
 
 const quoteAapl = Feed.FeedSubscription.Regular({ type: 'Quote', symbol: 'AAPL' })
 
@@ -23,7 +37,7 @@ const NO_HANDLE = 'The channel has no live feed behind it'
 /** A real feed on a client that is not connected: it queues what it is asked for. */
 const putFeed = (channelId: string) =>
   Effect.gen(function* () {
-    const handles = yield* FeedLive
+    const handles = yield* FeedHandles
     const client = new DXLinkWebSocketClient()
     const feed = new DXLinkFeed(client, FeedContract.AUTO)
     yield* handles.put(channelId, { _tag: 'Feed', feed })
@@ -33,7 +47,7 @@ const putFeed = (channelId: string) =>
 
 const putCandles = (channelId: string) =>
   Effect.gen(function* () {
-    const handles = yield* FeedLive
+    const handles = yield* FeedHandles
     const client = new DXLinkWebSocketClient()
     const candles = new Candles.DXLinkCandles(client)
     const generation = MutableRef.make(0)
@@ -46,11 +60,12 @@ describe('Commands on a channel with no live handle', () => {
   test('every Command that acts on the feed fails instead of passing silently', async () => {
     const messages = await run(
       Effect.all([
-        AddSubscription({ channelId: '1', subscription: quoteAapl }).effect,
-        RemoveSubscription({ channelId: '1', subscription: quoteAapl }).effect,
-        ClearSubscriptions({ channelId: '1' }).effect,
-        ConfigureFeed({ channelId: '1', aggregationPeriod: '', dataFormat: '', rows: [] }).effect,
-        SetCandleSubscription({
+        AddSubscription.make({ channelId: '1', subscription: quoteAapl }).effect,
+        RemoveSubscription.make({ channelId: '1', subscription: quoteAapl }).effect,
+        ClearSubscriptions.make({ channelId: '1' }).effect,
+        ConfigureFeed.make({ channelId: '1', aggregationPeriod: '', dataFormat: '', rows: [] })
+          .effect,
+        SetCandleSubscription.make({
           channelId: '1',
           generation: 4,
           subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
@@ -75,11 +90,12 @@ describe('Commands on a subscriptions feed', () => {
     const result = await run(
       Effect.gen(function* () {
         yield* putFeed('1')
-        const added = yield* AddSubscription({ channelId: '1', subscription: quoteAapl }).effect
-        const removed = yield* RemoveSubscription({ channelId: '1', subscription: quoteAapl })
+        const added = yield* AddSubscription.make({ channelId: '1', subscription: quoteAapl })
           .effect
-        const cleared = yield* ClearSubscriptions({ channelId: '1' }).effect
-        const configured = yield* ConfigureFeed({
+        const removed = yield* RemoveSubscription.make({ channelId: '1', subscription: quoteAapl })
+          .effect
+        const cleared = yield* ClearSubscriptions.make({ channelId: '1' }).effect
+        const configured = yield* ConfigureFeed.make({
           channelId: '1',
           aggregationPeriod: '5',
           dataFormat: 'COMPACT',
@@ -101,7 +117,7 @@ describe('Commands on a subscriptions feed', () => {
       Effect.gen(function* () {
         yield* putFeed('1')
 
-        return yield* ConfigureFeed({
+        return yield* ConfigureFeed.make({
           channelId: '1',
           aggregationPeriod: 'soon',
           dataFormat: '',
@@ -121,7 +137,7 @@ describe('Commands on a subscriptions feed', () => {
       Effect.gen(function* () {
         yield* putFeed('1')
 
-        return yield* SetCandleSubscription({
+        return yield* SetCandleSubscription.make({
           channelId: '1',
           generation: 1,
           subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
@@ -135,11 +151,11 @@ describe('Commands on a subscriptions feed', () => {
   test('once the handle is taken, a later Command finds none', async () => {
     const later = await run(
       Effect.gen(function* () {
-        const handles = yield* FeedLive
+        const handles = yield* FeedHandles
         yield* putFeed('1')
         yield* handles.take('1')
 
-        return yield* AddSubscription({ channelId: '1', subscription: quoteAapl }).effect
+        return yield* AddSubscription.make({ channelId: '1', subscription: quoteAapl }).effect
       })
     )
 
@@ -152,7 +168,7 @@ describe('Commands on a candle channel', () => {
     const result = await run(
       Effect.gen(function* () {
         const { generation } = yield* putCandles('chart-generation')
-        const message = yield* SetCandleSubscription({
+        const message = yield* SetCandleSubscription.make({
           channelId: 'chart-generation',
           generation: 3,
           subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
@@ -170,7 +186,7 @@ describe('Commands on a candle channel', () => {
     const message = await run(
       Effect.gen(function* () {
         yield* putCandles('chart-refusal')
-        const refused = yield* AddSubscription({
+        const refused = yield* AddSubscription.make({
           channelId: 'chart-refusal',
           subscription: quoteAapl,
         }).effect

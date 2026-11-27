@@ -1,11 +1,10 @@
-import { Candle } from '../domain/candles'
-import { Predicate, Schema } from 'effect'
-import { defineTaggedUnion } from 'foldkit/schema'
+import { UiSchema } from '@effect/ui'
+import { Schema } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
-import { ErrorLog, type Kit } from '@dxfeed/dxlink-console-foldkit-core'
-import { Combobox, Listbox, RadioGroup, Tabs } from '@foldkit/ui'
+import { ChannelCard, ErrorLog } from '@dxfeed/dxlink-console-foldkit-core'
 
+import { Candle } from '../domain/candles'
 import { Feed } from '../domain'
 
 export const ChannelState = Schema.Enum(DXLinkChannelState)
@@ -22,13 +21,15 @@ export type AppliedConfig = typeof AppliedConfig.Type
 
 /**
  * The subscription form, as typed. The event type and the order source are free text with
- * suggestions: each is the `inputValue` of its Combobox.
+ * suggestions, each with whether its list of suggestions is open.
  */
 export const SubscriptionForm = Schema.Struct({
   kind: Feed.SubscriptionKind,
-  typeCombobox: Combobox.Model,
+  type: Schema.String,
+  isTypeOpen: Schema.Boolean,
   symbol: Schema.String,
-  sourceCombobox: Combobox.Model,
+  source: Schema.String,
+  isSourceOpen: Schema.Boolean,
   fromTime: Schema.String,
 })
 export type SubscriptionForm = typeof SubscriptionForm.Type
@@ -38,11 +39,12 @@ export type DataFormatChoice = typeof DataFormatChoice.Type
 
 /**
  * One row of the accept-event-fields editor, as typed. `id` is its identity in the keyed list
- * and the key of its Combobox, whose `inputValue` is the row's event type.
+ * and names its event-type field.
  */
 export const ConfigurationRow = Schema.Struct({
   id: Schema.Finite,
-  typeCombobox: Combobox.Model,
+  type: Schema.String,
+  isTypeOpen: Schema.Boolean,
   fields: Schema.String,
 })
 export type ConfigurationRow = typeof ConfigurationRow.Type
@@ -51,8 +53,8 @@ export type ConfigurationRow = typeof ConfigurationRow.Type
 export const ConfigurationForm = Schema.Struct({
   aggregationPeriod: Schema.String,
   dataFormat: DataFormatChoice,
-  /** Open and focus state of the control that chooses `dataFormat`. */
-  dataFormatListbox: Listbox.Model,
+  /** Whether the list that chooses `dataFormat` is open. */
+  isDataFormatOpen: Schema.Boolean,
   rows: Schema.Array(ConfigurationRow),
   nextRowId: Schema.Finite,
 })
@@ -62,7 +64,7 @@ export type ConfigurationForm = typeof ConfigurationForm.Type
  * The events table. While paused it shows `frozen`, the rows as they were at the moment of
  * pausing, and the feed keeps filling `events` underneath for the moment it resumes.
  */
-export const EventsTable = defineTaggedUnion({
+export const EventsTable = UiSchema.TaggedEnum({
   Live: { events: Feed.EventsByType },
   Paused: { frozen: Feed.EventsByType, events: Feed.EventsByType },
 })
@@ -70,8 +72,6 @@ export type EventsTable = typeof EventsTable.Type
 
 export const SubscriptionsState = Schema.Struct({
   form: SubscriptionForm,
-  /** Keyboard-focus state of the control that chooses the form's subscription kind. */
-  subscriptionKindRadioGroup: RadioGroup.Model,
   configuration: ConfigurationForm,
   /** The subscriptions the feed accepted, in the order they were added. */
   subscriptions: Schema.Array(Feed.FeedSubscription),
@@ -81,25 +81,8 @@ export const SubscriptionsState = Schema.Struct({
   table: EventsTable,
   /** The selected event-type tab; `None` follows the first type received. */
   maybeActiveType: Schema.Option(Schema.String),
-  /** Keyboard-focus state of the event-type tabs. */
-  eventTypeTabs: Tabs.Model,
 })
 export type SubscriptionsState = typeof SubscriptionsState.Type
-
-/** The control that chooses the kind of subscription the form adds. */
-export const SubscriptionKindRadioGroup = RadioGroup.create<Feed.SubscriptionKind>()
-
-/** The control that chooses the requested data format. */
-export const DataFormatListbox = Listbox.create<
-  Kit.ListboxOption<DataFormatChoice>,
-  DataFormatChoice
->()
-
-/** A free-text field that suggests values: an event type or an order source. */
-export const SuggestionCombobox = Combobox.create<string>()
-
-/** The tabs of the events table, one per event type that has rows. */
-export const EventTypeTabs = Tabs.create<string>()
 
 export const CandleSubscription = Schema.Struct({
   symbol: Schema.String,
@@ -131,7 +114,7 @@ export const ChartState = Schema.Struct({
 })
 export type ChartState = typeof ChartState.Type
 
-export const View = defineTaggedUnion({
+export const View = UiSchema.TaggedEnum({
   Subscriptions: { state: SubscriptionsState },
   Chart: { state: ChartState },
 })
@@ -158,7 +141,7 @@ export type ChannelLink = typeof ChannelLink.Type
  * Only `Opened` has a live feed behind it, so only `Opened` accepts input; `FailedToOpen`
  * and `Closed` are terminal. A channel closed before it was opened has no protocol identity.
  */
-export const Lifecycle = defineTaggedUnion({
+export const Lifecycle = UiSchema.TaggedEnum({
   Opening: {},
   Opened: { channel: OpenedChannel, link: ChannelLink },
   FailedToOpen: {},
@@ -166,30 +149,19 @@ export const Lifecycle = defineTaggedUnion({
 })
 export type Lifecycle = typeof Lifecycle.Type
 
-const CHANNEL_KIND = 'FeedChannel'
-
-export const Model = Schema.Struct({
-  kind: Schema.Literal(CHANNEL_KIND),
-  /** The id of the channel's card — the address of its live feed and of its Messages. */
+export const FeedChannelModel = Schema.Struct({
+  /**
+   * The id of the channel's card — the address of its live feed. The card is keyed by it, so
+   * it never changes for one channel.
+   */
   channelId: Schema.String,
   /** Feed qualification the channel is opened with; empty when the request named none. */
   feed: Schema.String,
   /** Feed space the channel is opened with; empty when the request named none. */
   space: Schema.String,
   lifecycle: Lifecycle,
+  card: ChannelCard,
   errorLog: ErrorLog,
   view: View,
 })
-export type Model = typeof Model.Type
-
-export const CHANNEL_MODEL_KIND = CHANNEL_KIND
-
-/**
- * Whether a value is a FEED channel Model.
- *
- * Checks the `kind` brand only: a Model holds every received event, and this runs for each
- * Message, so validating the whole structure would cost more than the update itself. Nothing
- * but this plugin writes the brand.
- */
-export const isModel = (value: unknown): value is Model =>
-  Predicate.hasProperty(value, 'kind') && value.kind === CHANNEL_KIND
+export type FeedChannelModel = typeof FeedChannelModel.Type

@@ -1,22 +1,20 @@
+import { UiSchema } from '@effect/ui'
 import { Array, Option, Predicate, Schema, pipe } from 'effect'
-import { defineTaggedUnion } from 'foldkit/schema'
+import { AsyncResult } from 'effect/reactivity'
 
-import type { Kit } from '@dxfeed/dxlink-console-foldkit-core'
-import { Listbox } from '@foldkit/ui'
+import { makeChannelConfig } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { Summary } from '../domain'
 
-const REQUEST_TAG = 'RpcRequest'
-
-export const Load = defineTaggedUnion({
+export const Load = UiSchema.TaggedEnum({
   Idle: {},
   Loading: {},
   Failed: { error: Schema.String },
 })
 export type Load = typeof Load.Type
 
-/** The verdict on the request JSON as it currently reads. */
-export const Validation = defineTaggedUnion({
+/** The verdict on a request as it currently reads. */
+export const Validation = UiSchema.TaggedEnum({
   /** Not checked yet: nothing may be sent on an unchecked request. */
   Pending: {},
   Valid: {},
@@ -24,25 +22,14 @@ export const Validation = defineTaggedUnion({
 })
 export type Validation = typeof Validation.Type
 
-/**
- * The Listbox every picker of the form is drawn with. The service picker, the method picker
- * and the enum fields all select one name out of a list of names.
- */
-export const NameListbox = Listbox.create<Kit.ListboxOption, string>()
+/** The key of the service picker, among the form's pickers. */
+export const SERVICE_PICKER = 'service'
 
-const SERVICE_LISTBOX_ID = 'dxlink-rpc-service'
-const METHOD_LISTBOX_ID = 'dxlink-rpc-method'
+/** The key of the method picker, among the form's pickers. */
+export const METHOD_PICKER = 'method'
 
-/** The DOM id of the generated control of the request field with this key. */
-export const controlId = (key: string): string => `dxlink-rpc-request-field-${key}`
-
-/** The open/closed state of the picker of one enum field of the request. */
-export const EnumListbox = Schema.Struct({
-  /** The `key` of the `Summary.RequestField` the picker edits. */
-  fieldId: Schema.String,
-  listbox: Listbox.Model,
-})
-export type EnumListbox = typeof EnumListbox.Type
+/** The key of the picker of the enum field of the request with this key. */
+export const enumPicker = (fieldId: string): string => `field-${fieldId}`
 
 /** The request being written for the selected method. */
 export const RequestDraft = Schema.Struct({
@@ -50,24 +37,13 @@ export const RequestDraft = Schema.Struct({
   methodName: Schema.String,
   /** The request message being edited, as protobuf-JSON. */
   json: Schema.String,
-  validation: Validation,
-  /** One per enum field of the method's request message, in field order. */
-  enumListboxes: Schema.Array(EnumListbox),
 })
 export type RequestDraft = typeof RequestDraft.Type
 
-/** The draft a method starts with: its request template, unchecked, every picker closed. */
+/** The draft a method starts with: its request template. */
 export const draftOf = (method: Summary.MethodSummary): RequestDraft => ({
   methodName: method.localName,
   json: method.requestTemplate,
-  validation: Validation.Pending(),
-  enumListboxes: Array.getSomes(
-    Array.map(method.fields, (field) =>
-      field._tag === 'Enum'
-        ? Option.some({ fieldId: field.key, listbox: Listbox.init({ id: controlId(field.key) }) })
-        : Option.none()
-    )
-  ),
 })
 
 const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(text))
@@ -118,29 +94,25 @@ export type Definitions = typeof Definitions.Type
  * The loaded definitions are held here rather than re-fetched per dialog open, so a
  * descriptor set is loaded once and several channels can be opened against it. `load` is
  * the state of the latest attempt to load a set; the definitions of the previous successful
- * one stay usable while it runs and after it fails.
+ * one stay usable while it runs and after it fails. The verdict on the request is not here:
+ * it is the `validation` query's result, kept per request beside the Model.
  */
-export const Model = Schema.Struct({
-  _tag: Schema.Literal(REQUEST_TAG),
+export const RpcRequestModel = Schema.Struct({
   /** Descriptor-set endpoint, kept between opens. */
   url: Schema.String,
   load: Load,
   maybeDefinitions: Schema.Option(Definitions),
-  serviceListbox: Listbox.Model,
-  methodListbox: Listbox.Model,
+  /** The key of the picker whose list is open: {@link SERVICE_PICKER}, {@link METHOD_PICKER} or an {@link enumPicker}. */
+  maybeOpenPicker: Schema.Option(Schema.String),
 })
-export type Model = typeof Model.Type
-
-export const isModel = (value: unknown): value is Model => Predicate.isTagged(value, REQUEST_TAG)
+export type RpcRequestModel = typeof RpcRequestModel.Type
 
 /** The form before anything is loaded, on the given descriptor-set endpoint. */
-export const emptyModel = (url: string): Model => ({
-  _tag: REQUEST_TAG,
+export const emptyModel = (url: string): RpcRequestModel => ({
   url,
   load: Load.Idle(),
   maybeDefinitions: Option.none(),
-  serviceListbox: Listbox.init({ id: SERVICE_LISTBOX_ID }),
-  methodListbox: Listbox.init({ id: METHOD_LISTBOX_ID }),
+  maybeOpenPicker: Option.none(),
 })
 
 /** What a channel is opened with: the call, named, and what the card shows about it. */
@@ -159,6 +131,9 @@ export const Config = Schema.Struct({
   requestTemplate: Schema.String,
 })
 export type Config = typeof Config.Type
+
+/** How a {@link Config} crosses from the request form to the channel. */
+export const RpcConfigCodec = makeChannelConfig(Config)
 
 export const findService = (
   definitions: Definitions,
@@ -194,35 +169,68 @@ export const selectedCallOf = (definitions: Definitions): Option.Option<Selected
     )
   )
 
-export const selectedService = (model: Model): Option.Option<Summary.ServiceSummary> =>
+export const selectedService = (model: RpcRequestModel): Option.Option<Summary.ServiceSummary> =>
   Option.flatMap(model.maybeDefinitions, selectedServiceOf)
 
-export const selectedMethod = (model: Model): Option.Option<Summary.MethodSummary> =>
-  pipe(
-    model.maybeDefinitions,
-    Option.flatMap(selectedCallOf),
-    Option.map(({ method }) => method)
-  )
+export const selectedCall = (model: RpcRequestModel): Option.Option<SelectedCall> =>
+  Option.flatMap(model.maybeDefinitions, selectedCallOf)
 
 /** The request being written, or `None` while no method is selected. */
-export const selectedRequest = (model: Model): Option.Option<RequestDraft> =>
-  pipe(
-    model.maybeDefinitions,
-    Option.flatMap(selectedCallOf),
-    Option.map(({ request }) => request)
-  )
+export const selectedRequest = (model: RpcRequestModel): Option.Option<RequestDraft> =>
+  Option.map(selectedCall(model), ({ request }) => request)
+
+/** A request as the `validation` query checks it: the method it names, and its text. */
+export const CheckedRequest = Schema.Struct({
+  registryId: Schema.Finite,
+  serviceName: Schema.String,
+  methodName: Schema.String,
+  json: Schema.String,
+})
+export type CheckedRequest = typeof CheckedRequest.Type
+
+/** The request the form currently asks a verdict on, or `None` while no method is selected. */
+export const checkedRequestOf = (model: RpcRequestModel): Option.Option<CheckedRequest> =>
+  Option.map(selectedCall(model), ({ definitions, serviceName, request }) => ({
+    registryId: definitions.registryId,
+    serviceName,
+    methodName: request.methodName,
+    json: request.json,
+  }))
+
+/**
+ * The verdict on the current request, from the `validation` query's result: what is wrong
+ * with it, if anything, or why it could not be checked. Until the query has a result for
+ * the request as it reads now, the request is unchecked.
+ */
+export const validationOf = (
+  result: AsyncResult.AsyncResult<Option.Option<string>, string>
+): Validation =>
+  AsyncResult.isWaiting(result)
+    ? Validation.Pending()
+    : AsyncResult.match(result, {
+        onInitial: () => Validation.Pending(),
+        onSuccess: ({ value }) =>
+          Option.match(value, {
+            onNone: () => Validation.Valid(),
+            onSome: (error) => Validation.Invalid({ error }),
+          }),
+        onFailure: (failure) =>
+          Validation.Invalid({
+            error: Option.getOrElse(
+              AsyncResult.error(failure),
+              () => 'The request could not be checked.'
+            ),
+          }),
+      })
 
 /**
  * "Open channel" is enabled exactly when this is `Some`: a method the wire can carry is
  * selected and the request, as it currently reads, was checked against it and passed.
  */
-export const toConfig = (model: Model): Option.Option<Config> =>
+export const toConfig = (model: RpcRequestModel, validation: Validation): Option.Option<Config> =>
   pipe(
-    model.maybeDefinitions,
-    Option.flatMap(selectedCallOf),
-    Option.filter(
-      ({ method, request }) => method.isSupported && request.validation._tag === 'Valid'
-    ),
+    selectedCall(model),
+    Option.filter(({ method }) => method.isSupported && validation._tag === 'Valid'),
     Option.map(({ definitions, serviceName, method, request }) => ({
       registryId: definitions.registryId,
       serviceName,

@@ -1,4 +1,4 @@
-import { Effect, Exit, Option, Queue, Scope } from 'effect'
+import { Effect, Exit, Layer, Option, Queue, Scope } from 'effect'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -11,11 +11,19 @@ import {
   type DXLinkErrorListener,
   DXLinkWebSocketClient,
 } from '@dxfeed/dxlink-api'
+import { DxLinkClient } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { DomHandles, domLayer } from '../service'
-import { DomEvent, acquireHandle, coalesceSnapshots, connectWith, forwardEvents } from './connect'
-import { Message } from './message'
-import { init } from './update'
+import { DomHandles } from '../service'
+import { ConfigureDomChannel } from './command'
+import {
+  DomEvent,
+  acquireHandle,
+  coalesceSnapshots,
+  connect,
+  connectWith,
+  forwardEvents,
+} from './connect'
+import { DomChannelMessage as Message } from './message'
 
 const snapshotEvent = (time: number) =>
   DomEvent.Snapshot({ snapshot: { time, bids: [], asks: [] } })
@@ -23,16 +31,15 @@ const snapshotEvent = (time: number) =>
 const snapshotMessage = (time: number) =>
   Message.ReceivedSnapshot({ snapshot: { time, bids: [], asks: [] } })
 
-const channelModel = init({
-  channelId: '7',
-  config: { symbol: 'AAPL', source: 'ntv, glbx', feed: '', space: '' },
-}).model
+const config = { symbol: 'AAPL', source: 'ntv, glbx', feed: '', space: '' }
+
+const channelTarget = { channelId: '7', config }
 
 /** Longer than one batching window, so everything offered before it has been emitted. */
 const settle = Effect.sleep('250 millis')
 
 const run = <A>(effect: Effect.Effect<A, never, DomHandles>): Promise<A> =>
-  Effect.runPromise(Effect.provide(effect, domLayer))
+  Effect.runPromise(Effect.provide(effect, DomHandles.layer))
 
 /**
  * The server's end of one protocol channel, with no connection behind it: it keeps the
@@ -50,19 +57,23 @@ const makeServer = (
   const errorListeners = new Set<DXLinkErrorListener>()
   const opened: Array<Readonly<{ service: string; parameters: Record<string, unknown> }>> = []
   const closes: Array<string> = []
+  const sent: Array<DXLinkChannelMessage> = []
+  let state = DXLinkChannelState.REQUESTED
 
   const makeChannel = (service: string, parameters: Record<string, unknown>): DXLinkChannel => ({
     id: 3,
     service,
     parameters,
-    send: () => {},
+    send: (message) => {
+      sent.push(message)
+    },
     addMessageListener: (listener) => {
       messageListeners.add(listener)
     },
     removeMessageListener: (listener) => {
       messageListeners.delete(listener)
     },
-    getState: () => DXLinkChannelState.REQUESTED,
+    getState: () => state,
     addStateChangeListener: (listener) => {
       stateListeners.add(listener)
     },
@@ -94,11 +105,14 @@ const makeServer = (
     client,
     opened,
     closes,
+    sent,
     send: (message: DXLinkChannelMessage) => {
       messageListeners.forEach((listener) => listener(message))
     },
-    changeState: (state: DXLinkChannelState) => {
-      stateListeners.forEach((listener) => listener(state, DXLinkChannelState.REQUESTED))
+    changeState: (next: DXLinkChannelState) => {
+      const previous = state
+      state = next
+      stateListeners.forEach((listener) => listener(next, previous))
     },
     fail: (error: DXLinkError) => {
       errorListeners.forEach((listener) => listener(error))
@@ -114,16 +128,16 @@ const snapshotFromServer = (time: number): DXLinkChannelMessage => ({
 })
 
 /** Run the live side of the channel in a scope the test closes itself. */
-const connected = <A>(
+const connected = <A, R = never>(
   server: ReturnType<typeof makeServer>,
   emitted: Array<Message>,
-  whileConnected: (scope: Scope.Closeable) => Effect.Effect<A, never, DomHandles>
-): Effect.Effect<A, never, DomHandles> =>
+  whileConnected: (scope: Scope.Closeable) => Effect.Effect<A, never, R>
+): Effect.Effect<A, never, DomHandles | R> =>
   Effect.gen(function* () {
     const scope = yield* Scope.make()
     yield* Effect.forkIn(
       Effect.scoped(
-        connectWith(server.client, channelModel, (message) => {
+        connectWith(server.client, channelTarget, (message) => {
           emitted.push(message)
         })
       ),
@@ -383,5 +397,105 @@ describe('connectWith', () => {
       },
     ])
     expect(server.closes).toEqual([])
+  })
+})
+
+describe('connect', () => {
+  test('opens the channel on the session client', async () => {
+    const server = makeServer()
+    const emitted: Array<Message> = []
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.forkScoped(
+            connect({ channelId: '7', maybeConfig: Option.some(config) }, (message) => {
+              emitted.push(message)
+            }),
+            { startImmediately: true }
+          )
+          yield* Effect.yieldNow
+        })
+      ).pipe(
+        Effect.provide(Layer.merge(DomHandles.layer, Layer.succeed(DxLinkClient, server.client)))
+      )
+    )
+
+    expect(server.opened.map((channel) => channel.service)).toEqual(['DOM'])
+    expect(emitted.map((message) => message._tag)).toEqual(['SucceededOpenDomChannel'])
+  })
+
+  test('a card whose config could not be read reports a failed open and opens nothing', async () => {
+    const server = makeServer()
+    const emitted: Array<Message> = []
+
+    await Effect.runPromise(
+      Effect.scoped(
+        connect({ channelId: '7', maybeConfig: Option.none() }, (message) => {
+          emitted.push(message)
+        })
+      ).pipe(
+        Effect.provide(Layer.merge(DomHandles.layer, Layer.succeed(DxLinkClient, server.client)))
+      )
+    )
+
+    expect(emitted).toEqual([
+      {
+        _tag: 'FailedOpenDomChannel',
+        error: {
+          type: 'UNKNOWN',
+          message: 'The configuration of this DOM channel could not be read',
+          time: expect.any(String),
+        },
+      },
+    ])
+    expect(server.opened).toEqual([])
+  })
+})
+
+describe('ConfigureDomChannel', () => {
+  const runConfigure = <A>(effect: Effect.Effect<A, never, DomHandles | ConfigureDomChannel>) =>
+    Effect.runPromise(
+      Effect.provide(effect, ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandles.layer)))
+    )
+
+  const args = {
+    channelId: '7',
+    maybeAggregationPeriod: Option.some(0),
+    maybeDepthLimit: Option.none(),
+    maybeOrderFields: Option.some(['price', 'time']),
+  }
+
+  test('asks the live channel of the card for what was typed, leaving blanks out', async () => {
+    const server = makeServer()
+
+    const result = await runConfigure(
+      connected(server, [], () =>
+        Effect.gen(function* () {
+          yield* Effect.sync(() => server.changeState(DXLinkChannelState.OPENED))
+          server.sent.length = 0
+
+          return yield* ConfigureDomChannel.make(args).effect
+        })
+      )
+    )
+
+    expect(result).toEqual(Message.SucceededConfigureDomChannel())
+    expect(server.sent).toEqual([
+      { type: 'DOM_SETUP', acceptAggregationPeriod: 0, acceptOrderFields: ['price', 'time'] },
+    ])
+  })
+
+  test('a card with no live channel cannot be configured', async () => {
+    const result = await runConfigure(ConfigureDomChannel.make(args).effect)
+
+    expect(result).toEqual({
+      _tag: 'FailedConfigureDomChannel',
+      error: {
+        type: 'UNKNOWN',
+        message: 'DOM channel is not open, so it cannot be configured',
+        time: expect.any(String),
+      },
+    })
   })
 })

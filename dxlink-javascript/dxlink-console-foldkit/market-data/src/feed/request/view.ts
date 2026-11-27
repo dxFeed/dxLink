@@ -1,12 +1,12 @@
+import type { Html } from '@effect/ui/html'
 import { Option } from 'effect'
-import { Submodel } from 'foldkit'
 
 import { Kit } from '@dxfeed/dxlink-console-foldkit-core'
 
 import type { Feed } from '../domain'
-import { segmentedRadioGroup } from '../viewKit'
-import { Message } from './message'
-import { type Model, ViewRadioGroup } from './model'
+import { SegmentedRadioGroup } from '../viewKit'
+import { FeedRequestMessage } from './message'
+import type { FeedRequestModel } from './model'
 
 const FEED_VIEWS: ReadonlyArray<Feed.FeedView> = ['Subscriptions', 'Chart']
 
@@ -15,69 +15,52 @@ const FEED_VIEW_LABELS: Readonly<Record<Feed.FeedView, string>> = {
   Chart: 'Candle chart',
 }
 
+const HELPER_TEXT = 'Optional — leave empty to omit from the request.'
+
 /** Feed channel request form: which view to open, and the optional feed parameters. */
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  h.div(
-    [h.Class('flex flex-col gap-5 pt-1')],
-    [
-      h.div(
-        [h.Class('flex flex-col gap-2')],
-        [
-          h.span([h.Class('text-sm font-semibold')], ['View']),
-          h.div(
-            [],
-            [
-              h.submodel({
-                slotId: model.viewRadioGroup.id,
-                model: model.viewRadioGroup,
-                view: ViewRadioGroup.view,
-                viewInputs: {
-                  options: FEED_VIEWS,
-                  selectedValue: Option.some(model.view),
-                  ariaLabel: 'View',
-                  orientation: 'Horizontal',
-                  toView: segmentedRadioGroup(FEED_VIEW_LABELS, h),
-                },
-                toParentMessage: (message) => Message.GotViewRadioGroupMessage({ message }),
-              }),
-            ]
-          ),
-        ]
-      ),
-      Kit.accordion(
-        {
-          id: 'feed-request-feed-section',
+export const FeedRequestView = (h: Html.H<FeedRequestMessage>, model: FeedRequestModel) =>
+  Kit.RequestForm(h, {
+    onOpen: Option.some(FeedRequestMessage.ClickedOpenChannel()),
+    onCancel: FeedRequestMessage.ClickedCancel(),
+    children: [
+      h.div.class('flex flex-col gap-5 pt-1').children(
+        h.div.class('flex flex-col gap-2').children(
+          h.span.class('text-sm font-semibold').children('View'),
+          h.div.children(
+            SegmentedRadioGroup(h, {
+              key: 'view',
+              label: 'View',
+              options: FEED_VIEWS,
+              labels: FEED_VIEW_LABELS,
+              value: model.view,
+              onPicked: (view) => FeedRequestMessage.PickedView({ view }),
+            })
+          )
+        ),
+        Kit.Accordion(h, {
+          id: h.id('feed-section'),
           title: 'Feed',
-          isOpen: model.isFeedSectionOpen,
-          onToggle: (isOpen) => Message.ToggledFeedSection({ isOpen }),
-          content: h.div(
-            [h.Class('flex flex-col gap-5')],
-            [
-              Kit.textField(
-                {
-                  id: 'feed-request-feed',
-                  label: 'Feed qualification',
-                  value: model.feed,
-                  onInput: (value) => Message.UpdatedFeed({ value }),
-                  helperText: 'Optional — leave empty to omit from the request.',
-                },
-                h
-              ),
-              Kit.textField(
-                {
-                  id: 'feed-request-space',
-                  label: 'Feed space',
-                  value: model.space,
-                  onInput: (value) => Message.UpdatedSpace({ value }),
-                  helperText: 'Optional — leave empty to omit from the request.',
-                },
-                h
-              ),
-            ]
-          ),
-        },
-        h
+          open: model.isFeedSectionOpen,
+          onToggle: (open) => FeedRequestMessage.ToggledFeedSection({ open }),
+          children: [
+            h.div.class('flex flex-col gap-5').children(
+              Kit.TextField(h, {
+                id: h.id('feed'),
+                label: 'Feed qualification',
+                value: model.feed,
+                onInput: (value) => FeedRequestMessage.UpdatedFeed({ value }),
+                helperText: HELPER_TEXT,
+              }),
+              Kit.TextField(h, {
+                id: h.id('space'),
+                label: 'Feed space',
+                value: model.space,
+                onInput: (value) => FeedRequestMessage.UpdatedSpace({ value }),
+                helperText: HELPER_TEXT,
+              })
+            ),
+          ],
+        })
       ),
-    ]
-  )
-)
+    ],
+  })

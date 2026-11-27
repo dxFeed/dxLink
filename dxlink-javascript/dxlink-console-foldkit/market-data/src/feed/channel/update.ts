@@ -1,19 +1,19 @@
+import { UiStruct } from '@effect/ui'
 import { Array, Match, Option, Record, pipe } from 'effect'
-import { Update } from 'foldkit'
-import { modifyFields } from 'foldkit/struct'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
 import {
-  Kit,
   type ReportedError,
-  clearErrors as clearErrorLog,
+  clearErrors,
+  closeChannelCard,
   emptyErrorLog,
+  openChannelCard,
   prependError,
+  toggleChannelCard,
+  withChannelErrorList,
 } from '@dxfeed/dxlink-console-foldkit-core'
-import { Combobox, Listbox, RadioGroup, Tabs } from '@foldkit/ui'
 
 import { Feed } from '../domain'
-import type { FeedServices } from '../live/service'
 import {
   AddSubscription,
   ClearSubscriptions,
@@ -22,24 +22,19 @@ import {
   RemoveSubscription,
   SetCandleSubscription,
 } from './command'
-import { Message } from './message'
+import { FeedChannelDef } from './definition'
+import { FeedChannelMessage } from './message'
 import {
-  CHANNEL_MODEL_KIND,
   type ChannelLink,
   type ChartState,
   type ConfigurationForm,
   type ConfigurationRow,
-  type DataFormatChoice,
-  DataFormatListbox,
-  EventTypeTabs,
   EventsTable,
+  type FeedChannelModel,
   Lifecycle,
-  type Model,
   type OpenedChannel,
   type SubscriptionForm,
-  SubscriptionKindRadioGroup,
   type SubscriptionsState,
-  SuggestionCombobox,
   View,
 } from './model'
 
@@ -51,37 +46,29 @@ const toNumber = (draft: string): number => {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-type UpdateReturn = Update.Return<Model, Message, FeedServices>
-
 /** A row of the accept-event-fields editor whose event type reads `type`. */
-const configurationRow = (
-  channelId: string,
-  id: number,
-  type: string,
-  fields: string
-): ConfigurationRow => ({
+const configurationRow = (id: number, type: string, fields: string): ConfigurationRow => ({
   id,
-  typeCombobox: Kit.withComboboxText(
-    Combobox.init({ id: `feed-${channelId}-row-${id}-type` }),
-    type
-  ),
+  type,
+  isTypeOpen: false,
   fields,
 })
 
-const initialSubscriptionsState = (channelId: string): SubscriptionsState => ({
+const initialSubscriptionsState = (): SubscriptionsState => ({
   form: {
     kind: 'Regular',
-    typeCombobox: Kit.withComboboxText(Combobox.init({ id: `feed-${channelId}-type` }), 'Quote'),
+    type: 'Quote',
+    isTypeOpen: false,
     symbol: '',
-    sourceCombobox: Combobox.init({ id: `feed-${channelId}-source` }),
+    source: '',
+    isSourceOpen: false,
     fromTime: '0',
   },
-  subscriptionKindRadioGroup: RadioGroup.init({ id: `feed-${channelId}-subscription-kind` }),
   configuration: {
     aggregationPeriod: '',
     dataFormat: '',
-    dataFormatListbox: Listbox.init({ id: `feed-${channelId}-data-format` }),
-    rows: [configurationRow(channelId, 1, 'Quote', 'bidPrice, askPrice, bidSize, askSize')],
+    isDataFormatOpen: false,
+    rows: [configurationRow(1, 'Quote', 'bidPrice, askPrice, bidSize, askSize')],
     nextRowId: 2,
   },
   subscriptions: [],
@@ -93,7 +80,6 @@ const initialSubscriptionsState = (channelId: string): SubscriptionsState => ({
   },
   table: EventsTable.Live({ events: {} }),
   maybeActiveType: Option.none(),
-  eventTypeTabs: Tabs.init({ id: `feed-${channelId}-event-types` }),
 })
 
 const initialChartState = (): ChartState => ({
@@ -104,26 +90,28 @@ const initialChartState = (): ChartState => ({
   maybeChartError: Option.none(),
 })
 
-/** A channel starts out being opened; its live side is connected by the console. */
-export const init = ({
+/** A channel starts out being opened, in an open card; its live side then opens it. */
+export const initialFeedChannelModel = (
+  channelId: string,
+  config: Feed.FeedConfig
+): FeedChannelModel => ({
   channelId,
-  config,
-}: Readonly<{ channelId: string; config: Feed.FeedConfig }>): UpdateReturn => ({
-  model: {
-    kind: CHANNEL_MODEL_KIND,
-    channelId,
-    feed: config.feed,
-    space: config.space,
-    lifecycle: Lifecycle.Opening(),
-    errorLog: emptyErrorLog(),
-    view:
-      config.view === 'Chart'
-        ? View.Chart({ state: initialChartState() })
-        : View.Subscriptions({ state: initialSubscriptionsState(channelId) }),
-  },
+  feed: config.feed,
+  space: config.space,
+  lifecycle: Lifecycle.Opening(),
+  card: openChannelCard(),
+  errorLog: emptyErrorLog(),
+  view:
+    config.view === 'Chart'
+      ? View.Chart({ state: initialChartState() })
+      : View.Subscriptions({ state: initialSubscriptionsState() }),
 })
 
 // LIFECYCLE
+
+/** Whether the channel's live side should be running: it is being opened, or is open. */
+export const needsConnection = (lifecycle: Lifecycle): boolean =>
+  lifecycle._tag === 'Opening' || lifecycle._tag === 'Opened'
 
 /** The link a protocol channel state stands for; `None` for a channel that is closed. */
 const linkOf = (channelState: DXLinkChannelState): Option.Option<ChannelLink> =>
@@ -145,20 +133,39 @@ const lifecycleOf = (channel: OpenedChannel, channelState: DXLinkChannelState): 
  * Handle input to the live channel. A channel accepts it only while it is opened: before
  * that, and after it failed or closed, there is no feed behind it to act on.
  */
-const whenOpened = (model: Model, onOpened: () => UpdateReturn): UpdateReturn =>
-  model.lifecycle._tag === 'Opened' ? onOpened() : { model }
+const whenOpened = <A>(model: FeedChannelModel, onOpened: () => A): A | FeedChannelModel =>
+  model.lifecycle._tag === 'Opened' ? onOpened() : model
 
-const withError = (model: Model, error: ReportedError): Model =>
-  modifyFields(model, { errorLog: (errorLog) => prependError(errorLog, error) })
+const withError = (model: FeedChannelModel, error: ReportedError): FeedChannelModel =>
+  UiStruct.evolve(model, { errorLog: (errorLog) => prependError(errorLog, error) })
+
+/**
+ * The channel as it reads once it is closed: a record that keeps the protocol identity it had
+ * if it was ever opened.
+ */
+export const close = (model: FeedChannelModel): FeedChannelModel =>
+  UiStruct.evolve(model, {
+    lifecycle: (lifecycle) =>
+      Lifecycle.match(lifecycle, {
+        Opening: () => Lifecycle.Closed({ maybeChannel: Option.none() }),
+        Opened: ({ channel }) => Lifecycle.Closed({ maybeChannel: Option.some(channel) }),
+        FailedToOpen: () => Lifecycle.Closed({ maybeChannel: Option.none() }),
+        Closed: () => lifecycle,
+      }),
+  })
+
+/** The card closed for good: its channel is closed, and its live side stops. */
+const closeCard = (model: FeedChannelModel): FeedChannelModel =>
+  UiStruct.evolve(close(model), { card: closeChannelCard })
 
 // VIEW STATE
 
 /** Apply a change to the subscriptions view; a chart channel is left as it is. */
 const mapSubscriptions = (
-  model: Model,
+  model: FeedChannelModel,
   f: (state: SubscriptionsState) => SubscriptionsState
-): Model =>
-  modifyFields(model, {
+): FeedChannelModel =>
+  UiStruct.evolve(model, {
     view: (view) =>
       View.match(view, {
         Subscriptions: ({ state }) => View.Subscriptions({ state: f(state) }),
@@ -167,8 +174,11 @@ const mapSubscriptions = (
   })
 
 /** Apply a change to the chart view; a subscriptions channel is left as it is. */
-const mapChart = (model: Model, f: (state: ChartState) => ChartState): Model =>
-  modifyFields(model, {
+const mapChart = (
+  model: FeedChannelModel,
+  f: (state: ChartState) => ChartState
+): FeedChannelModel =>
+  UiStruct.evolve(model, {
     view: (view) =>
       View.match(view, {
         Subscriptions: () => view,
@@ -176,32 +186,48 @@ const mapChart = (model: Model, f: (state: ChartState) => ChartState): Model =>
       }),
   })
 
-const maybeSubscriptions = (model: Model): Option.Option<SubscriptionsState> =>
+const maybeSubscriptions = (model: FeedChannelModel): Option.Option<SubscriptionsState> =>
   model.view._tag === 'Subscriptions' ? Option.some(model.view.state) : Option.none()
 
-const maybeChart = (model: Model): Option.Option<ChartState> =>
+const maybeChart = (model: FeedChannelModel): Option.Option<ChartState> =>
   model.view._tag === 'Chart' ? Option.some(model.view.state) : Option.none()
 
-const mapForm = (model: Model, f: (form: SubscriptionForm) => SubscriptionForm): Model =>
-  mapSubscriptions(model, (state) => modifyFields(state, { form: f }))
+const mapForm = (
+  model: FeedChannelModel,
+  f: (form: SubscriptionForm) => SubscriptionForm
+): FeedChannelModel => mapSubscriptions(model, (state) => UiStruct.evolve(state, { form: f }))
 
 const mapConfiguration = (
-  model: Model,
+  model: FeedChannelModel,
   f: (configuration: ConfigurationForm) => ConfigurationForm
-): Model => mapSubscriptions(model, (state) => modifyFields(state, { configuration: f }))
+): FeedChannelModel =>
+  mapSubscriptions(model, (state) => UiStruct.evolve(state, { configuration: f }))
 
-const mapTable = (model: Model, f: (table: EventsTable) => EventsTable): Model =>
-  mapSubscriptions(model, (state) => modifyFields(state, { table: f }))
+const mapRow = (
+  model: FeedChannelModel,
+  rowId: number,
+  f: (row: ConfigurationRow) => ConfigurationRow
+): FeedChannelModel =>
+  mapConfiguration(model, (configuration) =>
+    UiStruct.evolve(configuration, {
+      rows: Array.map((row) => (row.id === rowId ? f(row) : row)),
+    })
+  )
+
+const mapTable = (
+  model: FeedChannelModel,
+  f: (table: EventsTable) => EventsTable
+): FeedChannelModel => mapSubscriptions(model, (state) => UiStruct.evolve(state, { table: f }))
 
 const isListed = (state: SubscriptionsState, key: string): boolean =>
   Array.some(state.subscriptions, (existing) => Feed.subscriptionKey(existing) === key)
 
 /** Apply a change to the candle subscription `generation` names; any other is left as it is. */
 const mapActiveCandles = (
-  model: Model,
+  model: FeedChannelModel,
   generation: number,
   f: (state: ChartState) => ChartState
-): Model =>
+): FeedChannelModel =>
   mapChart(model, (state) =>
     Option.exists(state.maybeActive, (active) => active.generation === generation)
       ? f(state)
@@ -215,9 +241,9 @@ const mapActiveCandles = (
 export const formToSubscription = (
   form: SubscriptionForm
 ): Option.Option<Feed.FeedSubscription> => {
-  const type = form.typeCombobox.inputValue.trim()
+  const type = form.type.trim()
   const symbol = form.symbol.trim()
-  const source = form.sourceCombobox.inputValue.trim()
+  const source = form.source.trim()
   if (type === '' || symbol === '') {
     return Option.none()
   }
@@ -270,133 +296,15 @@ export const rowsOf = (
     })
   )
 
-// SUBMODELS
-
-const foldSubscriptionKindRadioGroupOutMessage = RadioGroup.OutMessage.match<
-  Update.Step<Model, Message>,
-  RadioGroup.OutMessage<Feed.SubscriptionKind>
->({
-  Selected:
-    ({ value }) =>
-    (model) => ({
-      model: mapForm(model, (form) => modifyFields(form, { kind: () => value })),
-    }),
-})
-
-const foldSubscriptionKindRadioGroup = Update.foldChild({
-  update: SubscriptionKindRadioGroup.update,
-  read: (model: Model) =>
-    Option.map(maybeSubscriptions(model), (state) => state.subscriptionKindRadioGroup),
-  write: (model, nextSubscriptionKindRadioGroup) =>
-    mapSubscriptions(model, (state) =>
-      modifyFields(state, { subscriptionKindRadioGroup: () => nextSubscriptionKindRadioGroup })
-    ),
-  toParentMessage: (message) => Message.GotSubscriptionKindRadioGroupMessage({ message }),
-  foldOutMessage: foldSubscriptionKindRadioGroupOutMessage,
-})
-
-const foldEventTypeTabsOutMessage = Tabs.OutMessage.match<
-  Update.Step<Model, Message>,
-  Tabs.OutMessage<string>
->({
-  Selected:
-    ({ value }) =>
-    (model) => ({
-      model: mapSubscriptions(model, (state) =>
-        modifyFields(state, { maybeActiveType: () => Option.some(value) })
-      ),
-    }),
-})
-
-const foldEventTypeTabs = Update.foldChild({
-  update: EventTypeTabs.update,
-  read: (model: Model) => Option.map(maybeSubscriptions(model), (state) => state.eventTypeTabs),
-  write: (model, nextEventTypeTabs) =>
-    mapSubscriptions(model, (state) =>
-      modifyFields(state, { eventTypeTabs: () => nextEventTypeTabs })
-    ),
-  toParentMessage: (message) => Message.GotEventTypeTabsMessage({ message }),
-  foldOutMessage: foldEventTypeTabsOutMessage,
-})
-
-// NOTE: a suggestion field keeps its text in its own Combobox, so picking a suggestion and
-// clearing the field leave nothing to store here.
-const foldSuggestionComboboxOutMessage = Combobox.OutMessage.match<Update.Step<Model, Message>>({
-  Selected: () => (model) => ({ model }),
-  ClearedSelection: () => (model) => ({ model }),
-})
-
-const foldSubscriptionTypeCombobox = Update.foldChild({
-  update: SuggestionCombobox.update,
-  read: (model: Model) => Option.map(maybeSubscriptions(model), (state) => state.form.typeCombobox),
-  write: (model, nextTypeCombobox) =>
-    mapForm(model, (form) => modifyFields(form, { typeCombobox: () => nextTypeCombobox })),
-  toParentMessage: (message) => Message.GotSubscriptionTypeComboboxMessage({ message }),
-  foldOutMessage: foldSuggestionComboboxOutMessage,
-})
-
-const foldSubscriptionSourceCombobox = Update.foldChild({
-  update: SuggestionCombobox.update,
-  read: (model: Model) =>
-    Option.map(maybeSubscriptions(model), (state) => state.form.sourceCombobox),
-  write: (model, nextSourceCombobox) =>
-    mapForm(model, (form) => modifyFields(form, { sourceCombobox: () => nextSourceCombobox })),
-  toParentMessage: (message) => Message.GotSubscriptionSourceComboboxMessage({ message }),
-  foldOutMessage: foldSuggestionComboboxOutMessage,
-})
-
-/** Folds the event-type Combobox of the configuration row `rowId` names; a removed row has none. */
-const foldFieldRowTypeCombobox = Update.foldChildAt({
-  update: SuggestionCombobox.update,
-  readAt: (model: Model, rowId: number) =>
-    pipe(
-      maybeSubscriptions(model),
-      Option.flatMap((state) =>
-        Array.findFirst(state.configuration.rows, (row) => row.id === rowId)
-      ),
-      Option.map((row) => row.typeCombobox)
-    ),
-  writeAt: (model, rowId, nextTypeCombobox) =>
-    mapConfiguration(model, (configuration) =>
-      modifyFields(configuration, {
-        rows: Array.map((row) =>
-          row.id === rowId ? modifyFields(row, { typeCombobox: () => nextTypeCombobox }) : row
-        ),
-      })
-    ),
-  toParentMessage: (rowId, message) => Message.GotFieldRowTypeComboboxMessage({ rowId, message }),
-  foldOutMessage: () => foldSuggestionComboboxOutMessage,
-})
-
-const foldDataFormatListbox = Update.foldChild({
-  update: DataFormatListbox.update,
-  read: (model: Model) =>
-    Option.map(maybeSubscriptions(model), (state) => state.configuration.dataFormatListbox),
-  write: (model, nextDataFormatListbox) =>
-    mapConfiguration(model, (configuration) =>
-      modifyFields(configuration, { dataFormatListbox: () => nextDataFormatListbox })
-    ),
-  toParentMessage: (message) => Message.GotDataFormatListboxMessage({ message }),
-  foldOutMessage: Listbox.OutMessage.match<
-    Update.Step<Model, Message>,
-    Listbox.OutMessage<DataFormatChoice>
-  >({
-    Selected:
-      ({ value }) =>
-      (model) => ({
-        model: mapConfiguration(model, (configuration) =>
-          modifyFields(configuration, { dataFormat: () => value })
-        ),
-      }),
-  }),
-})
-
 // UPDATE
 
-export const update = (model: Model, message: Message) =>
-  Message.match<UpdateReturn>(message, {
-    SucceededOpenChannel: ({ channelState, protocolChannelId, parameters }) => ({
-      model: modifyFields(model, {
+export const update = FeedChannelDef.update(($, message) => {
+  const model = $.model
+  const channelId = $.props.channelId
+
+  return FeedChannelMessage.match(message, {
+    SucceededOpenChannel: ({ channelState, protocolChannelId, parameters }) =>
+      UiStruct.evolve(model, {
         lifecycle: (lifecycle) =>
           Lifecycle.match(lifecycle, {
             Opening: () => lifecycleOf({ protocolChannelId, parameters }, channelState),
@@ -405,10 +313,9 @@ export const update = (model: Model, message: Message) =>
             Closed: () => lifecycle,
           }),
       }),
-    }),
 
-    FailedOpenChannel: ({ error }) => ({
-      model: modifyFields(withError(model, error), {
+    FailedOpenChannel: ({ error }) =>
+      UiStruct.evolve(withError(model, error), {
         lifecycle: (lifecycle) =>
           Lifecycle.match(lifecycle, {
             Opening: () => Lifecycle.FailedToOpen(),
@@ -417,14 +324,13 @@ export const update = (model: Model, message: Message) =>
             Closed: () => lifecycle,
           }),
       }),
-    }),
 
     // NOTE: only an opened channel follows its protocol state. State changes are gathered
     // into batches, so one can arrive after the channel was closed here, and it must not
     // reopen it. While opening there is nothing to move yet: the open result carries the
     // state the channel had when it was sampled.
-    ChangedChannelState: ({ channelState }) => ({
-      model: modifyFields(model, {
+    ChangedChannelState: ({ channelState }) =>
+      UiStruct.evolve(model, {
         lifecycle: (lifecycle) =>
           Lifecycle.match(lifecycle, {
             Opening: () => lifecycle,
@@ -433,30 +339,56 @@ export const update = (model: Model, message: Message) =>
             Closed: () => lifecycle,
           }),
       }),
-    }),
 
-    ReportedChannelError: ({ error }) => ({ model: withError(model, error) }),
+    ReportedChannelError: ({ error }) => withError(model, error),
 
-    GotSubscriptionKindRadioGroupMessage: ({ message }) =>
-      whenOpened(model, () => foldSubscriptionKindRadioGroup(model, message)),
+    FailedConnector: ({ error }) => closeCard(withError(model, error)),
 
-    GotSubscriptionTypeComboboxMessage: ({ message }) =>
-      whenOpened(model, () => foldSubscriptionTypeCombobox(model, message)),
+    ClickedToggleCard: () => UiStruct.evolve(model, { card: toggleChannelCard }),
+
+    ClickedCloseCard: () => closeCard(model),
+
+    ClickedClearCardErrors: () =>
+      UiStruct.evolve(model, { card: withChannelErrorList(false), errorLog: clearErrors }),
+
+    RequestedOpenCardErrors: () => UiStruct.evolve(model, { card: withChannelErrorList(true) }),
+
+    RequestedCloseCardErrors: () => UiStruct.evolve(model, { card: withChannelErrorList(false) }),
+
+    PickedSubscriptionKind: ({ kind }) =>
+      whenOpened(model, () => mapForm(model, (form) => UiStruct.evolve(form, { kind }))),
+
+    UpdatedSubscriptionType: ({ value }) =>
+      whenOpened(model, () => mapForm(model, (form) => UiStruct.evolve(form, { type: value }))),
+
+    RequestedOpenSubscriptionTypeCombobox: () =>
+      whenOpened(model, () =>
+        mapForm(model, (form) => UiStruct.evolve(form, { isTypeOpen: true }))
+      ),
+
+    RequestedCloseSubscriptionTypeCombobox: () =>
+      mapForm(model, (form) => UiStruct.evolve(form, { isTypeOpen: false })),
 
     UpdatedSubscriptionSymbol: ({ value }) =>
-      whenOpened(model, () => ({
-        model: mapForm(model, (form) => modifyFields(form, { symbol: () => value })),
-      })),
+      whenOpened(model, () => mapForm(model, (form) => UiStruct.evolve(form, { symbol: value }))),
 
-    GotSubscriptionSourceComboboxMessage: ({ message }) =>
-      whenOpened(model, () => foldSubscriptionSourceCombobox(model, message)),
+    UpdatedSubscriptionSource: ({ value }) =>
+      whenOpened(model, () => mapForm(model, (form) => UiStruct.evolve(form, { source: value }))),
+
+    RequestedOpenSubscriptionSourceCombobox: () =>
+      whenOpened(model, () =>
+        mapForm(model, (form) => UiStruct.evolve(form, { isSourceOpen: true }))
+      ),
+
+    RequestedCloseSubscriptionSourceCombobox: () =>
+      mapForm(model, (form) => UiStruct.evolve(form, { isSourceOpen: false })),
 
     UpdatedSubscriptionFromTime: ({ value }) =>
-      whenOpened(model, () => ({
-        model: mapForm(model, (form) =>
-          modifyFields(form, { fromTime: () => value.replace(DIGITS_ONLY, '') })
-        ),
-      })),
+      whenOpened(model, () =>
+        mapForm(model, (form) =>
+          UiStruct.evolve(form, { fromTime: value.replace(DIGITS_ONLY, '') })
+        )
+      ),
 
     // NOTE: a subscription joins the list when the feed has accepted it, not when it is
     // submitted, so the list never names one that was not sent.
@@ -471,24 +403,21 @@ export const update = (model: Model, message: Message) =>
             )
           ),
           Option.match({
-            onNone: (): UpdateReturn => ({ model }),
-            onSome: (subscription) => ({
-              model,
-              commands: [AddSubscription({ channelId: model.channelId, subscription })],
-            }),
+            onNone: () => $.set(model),
+            onSome: (subscription) =>
+              $.set(model).run(AddSubscription.make({ channelId, subscription })),
           })
         )
       ),
 
-    SucceededAddSubscription: ({ subscription }) => ({
-      model: mapSubscriptions(model, (state) =>
+    SucceededAddSubscription: ({ subscription }) =>
+      mapSubscriptions(model, (state) =>
         isListed(state, Feed.subscriptionKey(subscription))
           ? state
-          : modifyFields(state, { subscriptions: Array.append(subscription) })
+          : UiStruct.evolve(state, { subscriptions: Array.append(subscription) })
       ),
-    }),
 
-    FailedAddSubscription: ({ error }) => ({ model: withError(model, error) }),
+    FailedAddSubscription: ({ error }) => withError(model, error),
 
     ClickedRemoveSubscription: ({ key }) =>
       whenOpened(model, () =>
@@ -501,118 +430,121 @@ export const update = (model: Model, message: Message) =>
             )
           ),
           Option.match({
-            onNone: (): UpdateReturn => ({ model }),
-            onSome: (subscription) => ({
-              model,
-              commands: [RemoveSubscription({ channelId: model.channelId, subscription })],
-            }),
+            onNone: () => $.set(model),
+            onSome: (subscription) =>
+              $.set(model).run(RemoveSubscription.make({ channelId, subscription })),
           })
         )
       ),
 
-    SucceededRemoveSubscription: ({ key }) => ({
-      model: mapSubscriptions(model, (state) =>
-        modifyFields(state, {
+    SucceededRemoveSubscription: ({ key }) =>
+      mapSubscriptions(model, (state) =>
+        UiStruct.evolve(state, {
           subscriptions: Array.filter((existing) => Feed.subscriptionKey(existing) !== key),
         })
       ),
-    }),
 
-    FailedRemoveSubscription: ({ error }) => ({ model: withError(model, error) }),
+    FailedRemoveSubscription: ({ error }) => withError(model, error),
 
     ClickedClearSubscriptions: () =>
-      whenOpened(model, () => ({
-        model,
-        commands: [ClearSubscriptions({ channelId: model.channelId })],
-      })),
+      whenOpened(model, () => $.set(model).run(ClearSubscriptions.make({ channelId }))),
 
-    SucceededClearSubscriptions: () => ({
-      model: mapSubscriptions(model, (state) => modifyFields(state, { subscriptions: () => [] })),
-    }),
+    SucceededClearSubscriptions: () =>
+      mapSubscriptions(model, (state) => UiStruct.evolve(state, { subscriptions: [] })),
 
-    FailedClearSubscriptions: ({ error }) => ({ model: withError(model, error) }),
+    FailedClearSubscriptions: ({ error }) => withError(model, error),
 
-    ToggledConfiguration: ({ isOpen }) => ({
-      model: mapSubscriptions(model, (state) =>
-        modifyFields(state, { isConfigurationOpen: () => isOpen })
-      ),
-    }),
+    ToggledConfiguration: ({ open }) =>
+      mapSubscriptions(model, (state) => UiStruct.evolve(state, { isConfigurationOpen: open })),
 
     UpdatedAggregationPeriod: ({ value }) =>
-      whenOpened(model, () => ({
-        model: mapConfiguration(model, (configuration) =>
-          modifyFields(configuration, { aggregationPeriod: () => value })
-        ),
-      })),
+      whenOpened(model, () =>
+        mapConfiguration(model, (configuration) =>
+          UiStruct.evolve(configuration, { aggregationPeriod: value })
+        )
+      ),
 
-    GotDataFormatListboxMessage: ({ message }) =>
-      whenOpened(model, () => foldDataFormatListbox(model, message)),
+    RequestedOpenDataFormatSelect: () =>
+      whenOpened(model, () =>
+        mapConfiguration(model, (configuration) =>
+          UiStruct.evolve(configuration, { isDataFormatOpen: true })
+        )
+      ),
 
-    GotFieldRowTypeComboboxMessage: ({ rowId, message }) =>
-      whenOpened(model, () => foldFieldRowTypeCombobox(model, rowId, message)),
+    RequestedCloseDataFormatSelect: () =>
+      mapConfiguration(model, (configuration) =>
+        UiStruct.evolve(configuration, { isDataFormatOpen: false })
+      ),
+
+    PickedDataFormatSelectChoice: ({ dataFormat }) =>
+      whenOpened(model, () =>
+        mapConfiguration(model, (configuration) =>
+          UiStruct.evolve(configuration, { dataFormat, isDataFormatOpen: false })
+        )
+      ),
+
+    UpdatedFieldRowType: ({ rowId, value }) =>
+      whenOpened(model, () => mapRow(model, rowId, (row) => UiStruct.evolve(row, { type: value }))),
+
+    RequestedOpenFieldRowTypeCombobox: ({ rowId }) =>
+      whenOpened(model, () =>
+        mapRow(model, rowId, (row) => UiStruct.evolve(row, { isTypeOpen: true }))
+      ),
+
+    RequestedCloseFieldRowTypeCombobox: ({ rowId }) =>
+      mapRow(model, rowId, (row) => UiStruct.evolve(row, { isTypeOpen: false })),
 
     UpdatedFieldRowFields: ({ rowId, value }) =>
-      whenOpened(model, () => ({
-        model: mapConfiguration(model, (configuration) =>
-          modifyFields(configuration, {
-            rows: Array.map((row) =>
-              row.id === rowId ? modifyFields(row, { fields: () => value }) : row
-            ),
-          })
-        ),
-      })),
+      whenOpened(model, () =>
+        mapRow(model, rowId, (row) => UiStruct.evolve(row, { fields: value }))
+      ),
 
     ClickedRemoveFieldRow: ({ rowId }) =>
-      whenOpened(model, () => ({
-        model: mapConfiguration(model, (configuration) =>
-          modifyFields(configuration, {
-            rows: Array.filter((row) => row.id !== rowId),
-          })
-        ),
-      })),
+      whenOpened(model, () =>
+        mapConfiguration(model, (configuration) =>
+          UiStruct.evolve(configuration, { rows: Array.filter((row) => row.id !== rowId) })
+        )
+      ),
 
     ClickedAddFieldRow: () =>
-      whenOpened(model, () => ({
-        model: mapConfiguration(model, (configuration) =>
-          modifyFields(configuration, {
-            rows: Array.append(configurationRow(model.channelId, configuration.nextRowId, '', '')),
+      whenOpened(model, () =>
+        mapConfiguration(model, (configuration) =>
+          UiStruct.evolve(configuration, {
+            rows: Array.append(configurationRow(configuration.nextRowId, '', '')),
             nextRowId: (nextRowId) => nextRowId + 1,
           })
-        ),
-      })),
+        )
+      ),
 
     ClickedApplyConfiguration: () =>
       whenOpened(model, () =>
         Option.match(maybeSubscriptions(model), {
-          onNone: (): UpdateReturn => ({ model }),
-          onSome: ({ configuration }) => ({
-            model,
-            commands: [
-              ConfigureFeed({
-                channelId: model.channelId,
+          onNone: () => $.set(model),
+          onSome: ({ configuration }) =>
+            $.set(model).run(
+              ConfigureFeed.make({
+                channelId,
                 aggregationPeriod: configuration.aggregationPeriod,
                 dataFormat: configuration.dataFormat,
                 rows: Array.map(configuration.rows, (row) => ({
                   id: row.id,
-                  type: row.typeCombobox.inputValue,
+                  type: row.type,
                   fields: row.fields,
                 })),
-              }),
-            ],
-          }),
+              })
+            ),
         })
       ),
 
-    SucceededConfigureFeed: () => ({ model }),
+    SucceededConfigureFeed: () => model,
 
-    FailedConfigureFeed: ({ error }) => ({ model: withError(model, error) }),
+    FailedConfigureFeed: ({ error }) => withError(model, error),
 
-    ChangedAppliedConfig: ({ applied }) => ({
-      model: mapSubscriptions(model, (state) => modifyFields(state, { applied: () => applied })),
-    }),
+    ChangedAppliedConfig: ({ applied }) =>
+      mapSubscriptions(model, (state) => UiStruct.evolve(state, { applied })),
 
-    ReceivedEvents: ({ events }) => ({
-      model: mapTable(model, (table) =>
+    ReceivedEvents: ({ events }) =>
+      mapTable(model, (table) =>
         EventsTable.match(table, {
           Live: (live) => EventsTable.Live({ events: Feed.upsertEvents(live.events, events) }),
           Paused: (paused) =>
@@ -622,29 +554,29 @@ export const update = (model: Model, message: Message) =>
             }),
         })
       ),
-    }),
 
-    GotEventTypeTabsMessage: ({ message }) => foldEventTypeTabs(model, message),
+    SelectedEventTypeTab: ({ type }) =>
+      mapSubscriptions(model, (state) =>
+        UiStruct.evolve(state, { maybeActiveType: Option.some(type) })
+      ),
 
-    ClickedTogglePause: () => ({
-      model: mapTable(model, (table) =>
+    ClickedTogglePause: () =>
+      mapTable(model, (table) =>
         EventsTable.match(table, {
           Live: ({ events }) => EventsTable.Paused({ frozen: events, events }),
           Paused: ({ events }) => EventsTable.Live({ events }),
         })
       ),
-    }),
 
     // NOTE: clearing empties what is on screen and what was gathered underneath it alike,
     // so a paused table goes empty at once and resuming does not bring cleared rows back.
-    ClickedClearEvents: () => ({
-      model: mapTable(model, (table) =>
+    ClickedClearEvents: () =>
+      mapTable(model, (table) =>
         EventsTable.match(table, {
           Live: () => EventsTable.Live({ events: {} }),
           Paused: () => EventsTable.Paused({ frozen: {}, events: {} }),
         })
       ),
-    }),
 
     ClickedCopyEvents: () =>
       pipe(
@@ -655,29 +587,27 @@ export const update = (model: Model, message: Message) =>
           )
         ),
         Option.match({
-          onNone: (): UpdateReturn => ({ model }),
-          onSome: (rows) => ({
-            model,
-            commands: [CopyEvents({ text: JSON.stringify(rows, null, 2) })],
-          }),
+          onNone: () => $.set(model),
+          onSome: (rows) =>
+            $.set(model).run(CopyEvents.make({ text: JSON.stringify(rows, null, 2) })),
         })
       ),
 
-    SucceededCopyEvents: () => ({ model }),
+    SucceededCopyEvents: () => model,
 
-    FailedCopyEvents: ({ error }) => ({ model: withError(model, error) }),
+    FailedCopyEvents: ({ error }) => withError(model, error),
 
     UpdatedCandleSymbol: ({ value }) =>
-      whenOpened(model, () => ({
-        model: mapChart(model, (state) => modifyFields(state, { symbol: () => value })),
-      })),
+      whenOpened(model, () =>
+        mapChart(model, (state) => UiStruct.evolve(state, { symbol: value }))
+      ),
 
     UpdatedCandleFromTime: ({ value }) =>
-      whenOpened(model, () => ({
-        model: mapChart(model, (state) =>
-          modifyFields(state, { fromTime: () => value.replace(DIGITS_ONLY, '') })
-        ),
-      })),
+      whenOpened(model, () =>
+        mapChart(model, (state) =>
+          UiStruct.evolve(state, { fromTime: value.replace(DIGITS_ONLY, '') })
+        )
+      ),
 
     SubmittedCandleSubscription: () =>
       whenOpened(model, () =>
@@ -685,7 +615,7 @@ export const update = (model: Model, message: Message) =>
           maybeChart(model),
           Option.filter((state) => state.symbol.trim() !== ''),
           Option.match({
-            onNone: (): UpdateReturn => ({ model }),
+            onNone: () => $.set(model),
             onSome: (state) => {
               const generation = state.lastGeneration + 1
               const subscription = {
@@ -693,65 +623,39 @@ export const update = (model: Model, message: Message) =>
                 fromTime: toNumber(state.fromTime),
               }
 
-              return {
-                model: mapChart(model, (chart) =>
-                  modifyFields(chart, {
-                    lastGeneration: () => generation,
-                    maybeActive: () => Option.some({ generation, subscription, candles: [] }),
-                    maybeChartError: () => Option.none(),
+              return $.set(
+                mapChart(model, (chart) =>
+                  UiStruct.evolve(chart, {
+                    lastGeneration: generation,
+                    maybeActive: Option.some({ generation, subscription, candles: [] }),
+                    maybeChartError: Option.none(),
                   })
-                ),
-                commands: [
-                  SetCandleSubscription({
-                    channelId: model.channelId,
-                    generation,
-                    subscription,
-                  }),
-                ],
-              }
+                )
+              ).run(SetCandleSubscription.make({ channelId, generation, subscription }))
             },
           })
         )
       ),
 
-    SucceededSetCandleSubscription: () => ({ model }),
+    SucceededSetCandleSubscription: () => model,
 
-    FailedSetCandleSubscription: ({ generation, error }) => ({
-      model: mapActiveCandles(withError(model, error), generation, (state) =>
-        modifyFields(state, { maybeActive: () => Option.none() })
+    FailedSetCandleSubscription: ({ generation, error }) =>
+      mapActiveCandles(withError(model, error), generation, (state) =>
+        UiStruct.evolve(state, { maybeActive: Option.none() })
       ),
-    }),
 
-    ReceivedCandles: ({ generation, candles }) => ({
-      model: mapActiveCandles(model, generation, (state) =>
-        modifyFields(state, {
-          maybeActive: Option.map((active) => modifyFields(active, { candles: () => candles })),
+    ReceivedCandles: ({ generation, candles }) =>
+      mapActiveCandles(model, generation, (state) =>
+        UiStruct.evolve(state, {
+          maybeActive: Option.map((active) => UiStruct.evolve(active, { candles })),
         })
       ),
-    }),
 
-    FailedDrawCandles: ({ generation, reason }) => ({
-      model: mapChart(model, (state) =>
+    FailedDrawCandles: ({ generation, reason }) =>
+      mapChart(model, (state) =>
         state.lastGeneration === generation
-          ? modifyFields(state, { maybeChartError: () => Option.some(reason) })
+          ? UiStruct.evolve(state, { maybeChartError: Option.some(reason) })
           : state
       ),
-    }),
   })
-
-/**
- * The channel as it reads once its card is closed: a record that keeps the protocol identity
- * it had if it was ever opened.
- */
-export const close = (model: Model): Model =>
-  modifyFields(model, {
-    lifecycle: (lifecycle) =>
-      Lifecycle.match(lifecycle, {
-        Opening: () => Lifecycle.Closed({ maybeChannel: Option.none() }),
-        Opened: ({ channel }) => Lifecycle.Closed({ maybeChannel: Option.some(channel) }),
-        FailedToOpen: () => Lifecycle.Closed({ maybeChannel: Option.none() }),
-        Closed: () => lifecycle,
-      }),
-  })
-
-export const clearErrors = (model: Model): Model => modifyFields(model, { errorLog: clearErrorLog })
+})

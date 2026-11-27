@@ -1,9 +1,30 @@
-import { Effect, Option } from 'effect'
+import { Effect, Layer, Option } from 'effect'
 import { describe, expect, test } from 'vitest'
 
-import { type CallHandle, RpcHandles, resolveMethod } from '../service'
-import { loadRegistry, run } from '../testing.fixture'
+import {
+  type CallHandle,
+  RpcHandles,
+  RpcRegistry,
+  makeRegistryStore,
+  resolveMethod,
+} from '../service'
+import { loadRegistry } from '../testing.fixture'
 import { SendRequest, ValidateSendRequest } from './command'
+
+/** Run an Effect against the channel's Commands, over handles and a registry it can reach too. */
+const run = <A>(
+  effect: Effect.Effect<A, never, RpcRegistry | RpcHandles | ValidateSendRequest | SendRequest>
+): Promise<A> =>
+  Effect.runPromise(
+    Effect.provide(
+      effect,
+      Layer.mergeAll(ValidateSendRequest.layer, SendRequest.layer).pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(RpcRegistry.layerOf(makeRegistryStore()), RpcHandles.layer)
+        )
+      )
+    )
+  )
 
 /** A live bidirectional call that counts what is sent on it; `send` throws when told to. */
 const makeHandle = (registryId: number, behaviour: Readonly<{ sendThrows?: boolean }> = {}) =>
@@ -28,7 +49,7 @@ const makeHandle = (registryId: number, behaviour: Readonly<{ sendThrows?: boole
 
 describe('Commands on a live call', () => {
   test('ValidateSendRequest fails when no call is filed under the channel', async () => {
-    const message = await run(ValidateSendRequest({ channelId: '1', json: '{}' }).effect)
+    const message = await run(ValidateSendRequest.make({ channelId: '1', json: '{}' }).effect)
 
     expect(message).toMatchObject({
       _tag: 'FailedValidateSendRequest',
@@ -45,8 +66,8 @@ describe('Commands on a live call', () => {
         yield* handles.put('1', handle)
 
         return [
-          yield* ValidateSendRequest({ channelId: '1', json: '{"symbol":"AAPL"}' }).effect,
-          yield* ValidateSendRequest({ channelId: '1', json: '{"smybol":""}' }).effect,
+          yield* ValidateSendRequest.make({ channelId: '1', json: '{"symbol":"AAPL"}' }).effect,
+          yield* ValidateSendRequest.make({ channelId: '1', json: '{"smybol":""}' }).effect,
         ]
       })
     )
@@ -70,9 +91,9 @@ describe('Commands on a live call', () => {
         yield* handles.put('2', refusing.handle)
 
         return {
-          sent: yield* SendRequest({ channelId: '1', json: '{"symbol":"AAPL"}' }).effect,
-          refused: yield* SendRequest({ channelId: '2', json: '{"symbol":"AAPL"}' }).effect,
-          missing: yield* SendRequest({ channelId: '3', json: '{}' }).effect,
+          sent: yield* SendRequest.make({ channelId: '1', json: '{"symbol":"AAPL"}' }).effect,
+          refused: yield* SendRequest.make({ channelId: '2', json: '{"symbol":"AAPL"}' }).effect,
+          missing: yield* SendRequest.make({ channelId: '3', json: '{}' }).effect,
           sentCount: working.calls.sent,
         }
       })

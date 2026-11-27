@@ -1,12 +1,10 @@
-import { Predicate, Schema } from 'effect'
-import { defineTaggedUnion } from 'foldkit/schema'
+import { UiSchema } from '@effect/ui'
+import { Schema } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
-import { ErrorLog } from '@dxfeed/dxlink-console-foldkit-core'
+import { ChannelCard, ErrorLog } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { Book, Config } from '../domain'
-
-const TAG = 'DomChannel'
 
 export const ChannelState = Schema.Enum(DXLinkChannelState)
 
@@ -25,7 +23,7 @@ export type AcceptForm = typeof AcceptForm.Type
  * there is a live channel to report or to configure: in `Opened`. `Closed` is final, and keeps
  * the protocol channel id as the record of which channel the card was.
  */
-export const Lifecycle = defineTaggedUnion({
+export const Lifecycle = UiSchema.TaggedEnum({
   Opening: {},
   Opened: {
     /** The protocol's own channel id. */
@@ -49,16 +47,13 @@ export const Lifecycle = defineTaggedUnion({
 })
 export type Lifecycle = typeof Lifecycle.Type
 
-export type Opened = typeof Lifecycle.Opened.Type
+export type Opened = typeof Lifecycle.cases.Opened.Type
 
-export const Model = Schema.TaggedStruct(TAG, {
-  /** The id of the card, which is also the address of the live channel behind it. */
-  channelId: Schema.String,
-  config: Config.DomConfig,
+export const DomChannelModel = Schema.Struct({
+  /** What the channel was opened with; `None` when the card's config could not be read. */
+  maybeConfig: Schema.Option(Config.DomConfig),
   lifecycle: Lifecycle,
+  card: ChannelCard,
   errorLog: ErrorLog,
 })
-export type Model = typeof Model.Type
-
-/** Only this module builds a value carrying the tag, so the tag identifies the Model. */
-export const isModel = (value: unknown): value is Model => Predicate.isTagged(value, TAG)
+export type DomChannelModel = typeof DomChannelModel.Type

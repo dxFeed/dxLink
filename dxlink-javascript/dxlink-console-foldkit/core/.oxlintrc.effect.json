@@ -6,6 +6,7 @@
   },
   "rules": {
     "effecttsgo/unstable-api-usage": "off",
+    "effecttsgo/experimental-api-usage": "off",
     "effecttsgo/global-date": "warn",
     "effecttsgo/global-date-in-effect": "warn",
     "effecttsgo/global-fetch": "warn",

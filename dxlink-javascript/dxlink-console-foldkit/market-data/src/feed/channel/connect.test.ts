@@ -1,23 +1,24 @@
-import { Effect, Exit, Option, Scope } from 'effect'
+import { Effect, Exit, Layer, Option, Scope } from 'effect'
 import { describe, expect, test } from 'vitest'
 
 import { DXLinkChannelState, DXLinkWebSocketClient } from '@dxfeed/dxlink-api'
+import { DxLinkClient } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { candleSeries } from './candles.fixture'
-import { FeedLive, feedLayer } from '../live/service'
-import { acquireWired, coalesce, connectWith } from './connect'
-import type { Message } from './message'
-import type { Model } from './model'
-import { init } from './update'
+import { FeedHandles } from '../live/service'
+import { acquireWired, coalesce, connect, connectWith } from './connect'
+import type { FeedChannelMessage } from './message'
+import type { FeedChannelModel } from './model'
+import { initialFeedChannelModel } from './update'
 
-const run = <A>(effect: Effect.Effect<A, never, FeedLive>): Promise<A> =>
-  Effect.runPromise(Effect.provide(effect, feedLayer))
+const run = <A>(effect: Effect.Effect<A, never, FeedHandles>): Promise<A> =>
+  Effect.runPromise(Effect.provide(effect, FeedHandles.layer))
 
-const subscriptionsChannel = (channelId: string): Model =>
-  init({ channelId, config: { view: 'Subscriptions', feed: '', space: '' } }).model
+const subscriptionsChannel = (channelId: string): FeedChannelModel =>
+  initialFeedChannelModel(channelId, { view: 'Subscriptions', feed: '', space: '' })
 
-const chartChannel = (channelId: string): Model =>
-  init({ channelId, config: { view: 'Chart', feed: '', space: '' } }).model
+const chartChannel = (channelId: string): FeedChannelModel =>
+  initialFeedChannelModel(channelId, { view: 'Chart', feed: '', space: '' })
 
 /** A real client that is not connected: channels opened on it queue what they are asked for. */
 const unconnectedClient = Effect.sync(() => new DXLinkWebSocketClient())
@@ -33,15 +34,15 @@ const flush = Effect.sleep('250 millis')
  */
 const connected = <During, After>(
   connect: (
-    channel: Model,
-    emit: (message: Message) => void
-  ) => Effect.Effect<void, never, Scope.Scope | FeedLive>,
-  channel: Model,
-  whileConnected: Effect.Effect<During, never, FeedLive>,
-  afterRelease: Effect.Effect<After, never, FeedLive>
+    channel: FeedChannelModel,
+    emit: (message: FeedChannelMessage) => void
+  ) => Effect.Effect<void, never, Scope.Scope | FeedHandles>,
+  channel: FeedChannelModel,
+  whileConnected: Effect.Effect<During, never, FeedHandles>,
+  afterRelease: Effect.Effect<After, never, FeedHandles>
 ) =>
   Effect.gen(function* () {
-    const emitted: Array<Message> = []
+    const emitted: Array<FeedChannelMessage> = []
     const scope = yield* Scope.make()
     yield* Effect.forkIn(
       Effect.scoped(
@@ -61,7 +62,7 @@ const connected = <During, After>(
 
 const handleTagOf = (channelId: string) =>
   Effect.gen(function* () {
-    const handles = yield* FeedLive
+    const handles = yield* FeedHandles
     const maybeHandle = yield* handles.get(channelId)
 
     return Option.map(maybeHandle, (handle) => handle._tag)
@@ -85,6 +86,22 @@ describe('connect', () => {
       _tag: 'SucceededOpenChannel',
       channelState: DXLinkChannelState.REQUESTED,
     })
+  })
+
+  test('the live side opens its channel on the client of the session', async () => {
+    const session = Layer.succeed(DxLinkClient, new DXLinkWebSocketClient())
+    const result = await run(
+      connected(
+        (channel, emit) => Effect.provide(connect(channel, emit), session),
+        subscriptionsChannel('feed-session'),
+        handleTagOf('feed-session'),
+        handleTagOf('feed-session')
+      )
+    )
+
+    expect(result.during).toEqual(Option.some('Feed'))
+    expect(result.after).toEqual(Option.none())
+    expect(result.emitted.map((message) => message._tag)).toEqual(['SucceededOpenChannel'])
   })
 
   test('a chart channel holds its handle while connected and releases it with the scope', async () => {
@@ -135,7 +152,7 @@ describe('connect', () => {
         connectWith(unconnectedClient),
         subscriptionsChannel('feed-3'),
         Effect.gen(function* () {
-          const handles = yield* FeedLive
+          const handles = yield* FeedHandles
           const maybeHandle = yield* handles.get('feed-3')
           yield* Effect.sync(() => {
             Option.map(maybeHandle, (handle) =>

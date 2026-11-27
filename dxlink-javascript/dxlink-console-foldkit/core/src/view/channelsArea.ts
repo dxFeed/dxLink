@@ -1,13 +1,9 @@
-import { Array, Option, Record, String, pipe } from 'effect'
-import type { Html, HtmlBuilder } from 'foldkit/html'
+import type { Html } from '@effect/ui/html'
+import { Array, String, pipe } from 'effect'
 
-import { Dialog } from '@foldkit/ui'
-
-import type { RegisteredChannelPlugin } from '../channel/plugin'
-import * as Kit from '../kit'
-import { Message } from '../message'
-import type { Model } from '../model'
-import { channelCard } from './channelCard'
+import type { ChannelPlugin } from '../channel/plugin'
+import { Button, DIVIDER_CLASS, MUTED_TEXT_CLASS } from '../kit/style'
+import { ConsoleMessage } from '../model'
 
 /**
  * Letters whose *name* starts with a vowel sound, so an acronym beginning with one takes
@@ -47,191 +43,35 @@ export const formatKindList = (labels: Array.NonEmptyReadonlyArray<string>): str
   return `${indefiniteArticle(Array.headNonEmpty(labels))} ${list} channel`
 }
 
-const requestDialog = <Services>(
-  model: Model,
-  maybePlugin: Option.Option<RegisteredChannelPlugin<Services>>,
-  h: HtmlBuilder<Message>
-): Html =>
-  h.submodel({
-    slotId: model.requestDialog.id,
-    model: model.requestDialog,
-    view: Dialog.view,
-    viewInputs: {
-      toView: ({ dialog, backdrop, panel, title, closeButton, isVisible }) =>
-        h.dialog(
-          [
-            ...dialog,
-            h.Class(
-              'm-0 h-full max-h-none w-full max-w-none bg-transparent p-4 text-zinc-900 backdrop:bg-transparent dark:text-zinc-100'
-            ),
-          ],
-          isVisible
-            ? [
-                h.div([...backdrop, h.Class('fixed inset-0 bg-black/50')]),
-                h.div(
-                  [h.Class('flex min-h-full items-center justify-center')],
-                  [
-                    h.div(
-                      [
-                        ...panel,
-                        h.Class(
-                          `relative flex max-h-[calc(100vh-2rem)] w-full flex-col ${Kit.CARD_CLASS} shadow-xl ${Option.match(
-                            maybePlugin,
-                            {
-                              onNone: () => 'max-w-xl',
-                              onSome: (plugin) =>
-                                plugin.dialogWidth === 'Wide' ? 'max-w-4xl' : 'max-w-xl',
-                            }
-                          )}`
-                        ),
-                      ],
-                      [
-                        h.h2(
-                          [...title, h.Class('px-6 py-4 text-lg font-bold')],
-                          [
-                            Option.match(maybePlugin, {
-                              onNone: () => '',
-                              onSome: (plugin) => plugin.dialogTitle,
-                            }),
-                          ]
-                        ),
-                        h.div(
-                          [h.Class(`grow overflow-y-auto border-y px-6 py-4 ${Kit.DIVIDER_CLASS}`)],
-                          [
-                            Option.match(maybePlugin, {
-                              onNone: () => h.empty,
-                              onSome: (plugin) =>
-                                h.submodel({
-                                  slotId: `request-${plugin.kind}`,
-                                  model: Record.get(model.requests, plugin.kind).pipe(
-                                    Option.getOrUndefined
-                                  ),
-                                  view: plugin.requestView,
-                                  toParentMessage: (message) =>
-                                    Message.GotRequestMessage({
-                                      pluginId: plugin.kind,
-                                      message,
-                                    }),
-                                }),
-                            }),
-                          ]
-                        ),
-                        h.div(
-                          [h.Class('flex justify-end gap-2 px-6 py-4')],
-                          [
-                            h.button(
-                              [...closeButton, h.Type('button'), h.Class(Kit.buttonClass('Ghost'))],
-                              ['Cancel']
-                            ),
-                            Kit.button(
-                              {
-                                label: 'Open channel',
-                                onClick: Message.ClickedOpenChannel(),
-                                variant: 'Primary',
-                                isDisabled: !Option.exists(maybePlugin, (plugin) =>
-                                  plugin.canOpen(
-                                    Record.get(model.requests, plugin.kind).pipe(
-                                      Option.getOrUndefined
-                                    )
-                                  )
-                                ),
-                              },
-                              h
-                            ),
-                          ]
-                        ),
-                      ]
-                    ),
-                  ]
-                ),
-              ]
-            : []
-        ),
-    },
-    toParentMessage: (message) => Message.GotRequestDialogMessage({ message }),
-  })
-
-/**
- * Channels area: the add-channel row, the open channels, and the request dialog.
- *
- * Knows nothing about any particular service. Add-buttons, dialog titles, request forms and
- * channel bodies all come from the registered plugins, so adding or removing a service
- * touches only the composition site.
- *
- * Two filters, doing different jobs: the registered plugins say which services exist in this
- * build, and the profile's channel kinds say which of those this deployment offers. The
- * second filters buttons only — an already-open channel keeps rendering, so a profile that
- * disagrees with what is on screen degrades instead of breaking.
- */
-export const channelsArea = <Services>(
-  model: Model,
-  plugins: ReadonlyArray<RegisteredChannelPlugin<Services>>,
-  h: HtmlBuilder<Message>
-): Html => {
-  const offered = Option.match(model.config.maybeChannelKinds, {
-    onNone: () => plugins,
-    onSome: (kinds) => Array.filter(plugins, (plugin) => Array.contains(kinds, plugin.kind)),
-  })
-  const findPlugin = (kind: string) => Array.findFirst(plugins, (plugin) => plugin.kind === kind)
-
-  return h.section(
-    [h.Class('flex flex-col gap-4'), h.AriaLabel('Channels')],
-    [
-      h.div(
-        [h.Class('flex flex-wrap items-center gap-2')],
-        [
-          h.h2([h.Class('mr-2 text-xl font-bold')], ['Channels']),
-          ...Array.map(offered, (plugin) =>
-            h.keyed('span')(
-              plugin.kind,
-              [],
-              [
-                Kit.button(
-                  {
-                    label: plugin.label,
-                    iconPath: plugin.iconPath,
-                    size: 'Small',
-                    onClick: Message.ClickedAddChannel({ kind: plugin.kind }),
-                  },
-                  h
-                ),
-              ]
-            )
-          ),
-        ]
-      ),
-      Array.match(model.channels, {
-        onEmpty: () =>
-          h.div(
-            [
-              h.Class(
-                `flex min-h-40 items-center justify-center rounded-xl border border-dashed p-6 text-center ${Kit.DIVIDER_CLASS} ${Kit.MUTED_TEXT_CLASS}`
-              ),
-            ],
-            [
-              Array.match(
-                Array.map(offered, (plugin) => plugin.label),
-                {
-                  onEmpty: () => 'This console is configured with no channel services.',
-                  onNonEmpty: (labels) =>
-                    `No channels open. Use the buttons above to open ${formatKindList(labels)}.`,
-                }
-              ),
-            ]
-          ),
-        onNonEmpty: (channels) =>
-          h.div(
-            [h.Class('flex flex-col gap-4')],
-            Array.getSomes(
-              Array.map(channels, (channel) =>
-                Option.map(findPlugin(channel.kind), (plugin) =>
-                  h.keyed('div')(channel.id, [], [channelCard(channel, plugin, h)])
-                )
-              )
-            )
-          ),
-      }),
-      requestDialog(model, Option.flatMap(model.maybeRequestKind, findPlugin), h),
-    ]
+/** The heading of the channels area and an add-button per offered plugin. */
+export const ChannelsToolbar = (h: Html.H<ConsoleMessage>, offered: ReadonlyArray<ChannelPlugin>) =>
+  h.div.class('flex flex-wrap items-center gap-2').children(
+    h.h2.class('mr-2 text-xl font-bold').children('Channels'),
+    Array.map(offered, (plugin) =>
+      h.span.key(plugin.kind).children(
+        Button(h, {
+          label: plugin.label,
+          iconPath: plugin.iconPath,
+          size: 'Small',
+          onClick: ConsoleMessage.ClickedAddChannel({ kind: plugin.kind }),
+        })
+      )
+    )
   )
-}
+
+/** What the channels area says while no channel is open. */
+export const NoChannels = (h: Html.H<ConsoleMessage>, offered: ReadonlyArray<ChannelPlugin>) =>
+  h.div
+    .class(
+      `flex min-h-40 items-center justify-center rounded-xl border border-dashed p-6 text-center ${DIVIDER_CLASS} ${MUTED_TEXT_CLASS}`
+    )
+    .children(
+      Array.match(
+        Array.map(offered, (plugin) => plugin.label),
+        {
+          onEmpty: () => 'This console is configured with no channel services.',
+          onNonEmpty: (labels) =>
+            `No channels open. Use the buttons above to open ${formatKindList(labels)}.`,
+        }
+      )
+    )

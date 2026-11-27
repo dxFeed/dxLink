@@ -1,22 +1,19 @@
+import { UiSchema } from '@effect/ui'
+import { Html } from '@effect/ui/html'
 import { Option, Schema } from 'effect'
-import { Update } from 'foldkit'
-import type { Html, HtmlBuilder } from 'foldkit/html'
-import { defineMessageUnion } from 'foldkit/message'
-import { modifyFields } from 'foldkit/struct'
 
-import { Combobox, Listbox } from '@foldkit/ui'
+import { ComboboxField, ListboxField, type ListboxOption } from './kit/fields'
 
-import * as Kit from './kit'
-
-/**
- * The smallest app that owns one `Kit.listboxField` and one `Kit.comboboxField` the way a
- * channel package does: a Submodel each, a `Got…Message` each, and a fold each. It stands in
- * for a real form wherever the two Kit fields themselves are under test.
+/*
+ * The smallest component that owns one `Kit.ListboxField` and one `Kit.ComboboxField` the way
+ * a channel package does: the value and the open flag of each in its Model, and a message for
+ * each request. It stands in for a real form wherever the two Kit fields are under test.
  */
+
 export const Kind = Schema.Literals(['Quote', 'Trade', 'Candle'])
 export type Kind = typeof Kind.Type
 
-export const KIND_OPTIONS: ReadonlyArray<Kit.ListboxOption<Kind>> = [
+export const KIND_OPTIONS: ReadonlyArray<ListboxOption<Kind>> = [
   { value: 'Quote', label: 'Quote events' },
   { value: 'Trade', label: 'Trade events' },
   { value: 'Candle', label: 'Candle events', isDisabled: true },
@@ -24,104 +21,73 @@ export const KIND_OPTIONS: ReadonlyArray<Kit.ListboxOption<Kind>> = [
 
 export const SYMBOL_SUGGESTIONS: ReadonlyArray<string> = ['AAPL', 'AMZN', 'MSFT']
 
-const KindListbox = Listbox.create<Kit.ListboxOption<Kind>, Kind>()
-const SymbolCombobox = Combobox.create<string>()
-
-export const Model = Schema.Struct({
+export const KitFixtureModel = Schema.Struct({
   maybeKind: Schema.Option(Kind),
-  kindListbox: Listbox.Model,
-  symbolCombobox: Combobox.Model,
+  isKindOpen: Schema.Boolean,
+  symbol: Schema.String,
+  isSymbolOpen: Schema.Boolean,
 })
-export type Model = typeof Model.Type
+export type KitFixtureModel = typeof KitFixtureModel.Type
 
-export const Message = defineMessageUnion({
-  GotKindListboxMessage: { message: Listbox.Message },
-  GotSymbolComboboxMessage: { message: Combobox.Message },
+export const KitFixtureMessage = UiSchema.TaggedEnum({
+  RequestedOpenKindSelect: {},
+  RequestedCloseKindSelect: {},
+  PickedKindSelectChoice: { kind: Kind },
+  UpdatedSymbol: { text: Schema.String },
+  RequestedOpenSymbolCombobox: {},
+  RequestedCloseSymbolCombobox: {},
 })
-export type Message = typeof Message.Type
 
-export const initialModel: Model = {
+export const initialKitFixtureModel: KitFixtureModel = {
   maybeKind: Option.none(),
-  kindListbox: Listbox.init({ id: 'fixture-kind' }),
-  symbolCombobox: Combobox.init({ id: 'fixture-symbol' }),
+  isKindOpen: false,
+  symbol: '',
+  isSymbolOpen: false,
 }
 
-const foldKindListbox = Update.foldChild({
-  update: KindListbox.update,
-  read: (model: Model) => Option.some(model.kindListbox),
-  write: (model, nextKindListbox) => modifyFields(model, { kindListbox: () => nextKindListbox }),
-  toParentMessage: (message) => Message.GotKindListboxMessage({ message }),
-  foldOutMessage: Listbox.OutMessage.match<Update.Step<Model, Message>, Listbox.OutMessage<Kind>>({
-    Selected:
-      ({ value }) =>
-      (model) => ({ model: modifyFields(model, { maybeKind: () => Option.some(value) }) }),
-  }),
+export const KitFixture = Html.component({
+  name: 'KitFixture',
+  model: KitFixtureModel,
+  message: KitFixtureMessage,
+}).make({
+  init: () => initialKitFixtureModel,
+  update: {
+    RequestedOpenKindSelect: ($) => $.evolve({ isKindOpen: true }),
+    RequestedCloseKindSelect: ($) => $.evolve({ isKindOpen: false }),
+    PickedKindSelectChoice: ($, { kind }) => $.evolve({ maybeKind: Option.some(kind) }),
+    UpdatedSymbol: ($, { text }) => $.evolve({ symbol: text }),
+    RequestedOpenSymbolCombobox: ($) => $.evolve({ isSymbolOpen: true }),
+    RequestedCloseSymbolCombobox: ($) => $.evolve({ isSymbolOpen: false }),
+  },
+  view: (h, model) =>
+    h.div(
+      ListboxField(h, {
+        key: 'kind',
+        label: 'Kind',
+        options: KIND_OPTIONS,
+        maybeValue: model.maybeKind,
+        open: model.isKindOpen,
+        placeholder: 'Choose a kind',
+        helperText: 'What the channel subscribes to.',
+        onRequestedOpen: KitFixtureMessage.RequestedOpenKindSelect(),
+        onRequestedClose: KitFixtureMessage.RequestedCloseKindSelect(),
+        onPicked: (kind) => KitFixtureMessage.PickedKindSelectChoice({ kind }),
+      }),
+      ComboboxField(h, {
+        key: 'symbol',
+        label: 'Symbol',
+        text: model.symbol,
+        open: model.isSymbolOpen,
+        suggestions: SYMBOL_SUGGESTIONS,
+        placeholder: 'AAPL',
+        helper: [
+          'Any symbol, see ',
+          h.a.attr('href', 'https://example.test/symbols').children('the symbol guide'),
+          '.',
+        ],
+        onInput: (text) => KitFixtureMessage.UpdatedSymbol({ text }),
+        onRequestedOpen: KitFixtureMessage.RequestedOpenSymbolCombobox(),
+        onRequestedClose: KitFixtureMessage.RequestedCloseSymbolCombobox(),
+      })
+    ),
 })
-
-const foldSymbolCombobox = Update.foldChild({
-  update: SymbolCombobox.update,
-  read: (model: Model) => Option.some(model.symbolCombobox),
-  write: (model, nextSymbolCombobox) =>
-    modifyFields(model, { symbolCombobox: () => nextSymbolCombobox }),
-  toParentMessage: (message) => Message.GotSymbolComboboxMessage({ message }),
-  foldOutMessage: Combobox.OutMessage.match<Update.Step<Model, Message>>({
-    Selected: () => (model) => ({ model }),
-    ClearedSelection: () => (model) => ({ model }),
-  }),
-})
-
-export const update = (model: Model, message: Message) =>
-  Message.match<Update.Return<Model, Message>>(message, {
-    GotKindListboxMessage: ({ message: listboxMessage }) => foldKindListbox(model, listboxMessage),
-    GotSymbolComboboxMessage: ({ message: comboboxMessage }) =>
-      foldSymbolCombobox(model, comboboxMessage),
-  })
-
-export const view = (model: Model, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [],
-    [
-      Kit.listboxField(
-        {
-          id: model.kindListbox.id,
-          label: 'Kind',
-          options: KIND_OPTIONS,
-          maybeValue: model.maybeKind,
-          placeholder: 'Choose a kind',
-          helperText: 'What the channel subscribes to.',
-          toSubmodel: (viewInputs) =>
-            h.submodel({
-              slotId: model.kindListbox.id,
-              model: model.kindListbox,
-              view: KindListbox.view,
-              viewInputs,
-              toParentMessage: (message) => Message.GotKindListboxMessage({ message }),
-            }),
-        },
-        h
-      ),
-      Kit.comboboxField(
-        {
-          id: model.symbolCombobox.id,
-          label: 'Symbol',
-          inputValue: model.symbolCombobox.inputValue,
-          suggestions: SYMBOL_SUGGESTIONS,
-          placeholder: 'AAPL',
-          helper: [
-            'Any symbol, see ',
-            h.a([h.Href('https://example.test/symbols')], ['the symbol guide']),
-            '.',
-          ],
-          toSubmodel: (viewInputs) =>
-            h.submodel({
-              slotId: model.symbolCombobox.id,
-              model: model.symbolCombobox,
-              view: SymbolCombobox.view,
-              viewInputs,
-              toParentMessage: (message) => Message.GotSymbolComboboxMessage({ message }),
-            }),
-        },
-        h
-      ),
-    ]
-  )

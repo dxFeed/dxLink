@@ -7,4 +7,3 @@
  */
 export * from './feed'
 export * from './dom'
-export { marketDataLayer } from './layer'

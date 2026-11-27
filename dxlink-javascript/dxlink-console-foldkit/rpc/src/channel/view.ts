@@ -1,89 +1,84 @@
+import type { Html } from '@effect/ui/html'
 import { Array, Match } from 'effect'
-import { Submodel } from 'foldkit'
-import type { Html, HtmlBuilder } from 'foldkit/html'
 
 import { Kit } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { Validation } from '../request'
-import { Message } from './message'
-import { type CallState, type MessageEntry, type Model, canDraft, canSend, isClosed } from './model'
+import { Validation } from '../request/model'
+import { RpcChannelMessage } from './message'
+import {
+  type CallState,
+  type MessageEntry,
+  type RpcChannelModel,
+  canDraft,
+  canSend,
+  isClosed,
+} from './model'
 
-const messageList = (
+type H = Html.H<RpcChannelMessage>
+
+const MessageList = (
+  h: H,
   title: string,
   entries: ReadonlyArray<MessageEntry>,
-  emptyText: string,
-  h: HtmlBuilder<Message>
-): Html =>
-  h.div(
-    [h.Role('group'), h.AriaLabel(title), h.Class('flex flex-col gap-2')],
-    [
-      h.div(
-        [h.Class('flex items-baseline gap-2')],
-        [
-          h.h4([h.Class('text-sm font-semibold')], [title]),
-          h.span([h.Class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)], [globalThis.String(entries.length)]),
-        ]
-      ),
+  emptyText: string
+) =>
+  h.div
+    .attrs({ role: 'group', 'aria-label': title })
+    .class('flex flex-col gap-2')
+    .children(
+      h.div
+        .class('flex items-baseline gap-2')
+        .children(
+          h.h4.class('text-sm font-semibold').children(title),
+          h.span
+            .class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)
+            .children(globalThis.String(entries.length))
+        ),
       Array.match(entries, {
-        onEmpty: () => h.p([h.Class(`text-sm ${Kit.MUTED_TEXT_CLASS}`)], [emptyText]),
+        onEmpty: () => h.p.class(`text-sm ${Kit.MUTED_TEXT_CLASS}`).children(emptyText),
         onNonEmpty: (nonEmptyEntries) =>
-          h.ul(
-            [h.Class('flex flex-col gap-2')],
+          h.ul.class('flex flex-col gap-2').children(
             Array.map(nonEmptyEntries, (entry) =>
-              h.keyed('li')(
-                globalThis.String(entry.id),
-                [h.Class('flex flex-col gap-1')],
-                [
-                  h.span([h.Class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)], [entry.time]),
-                  Kit.jsonBlock(entry.json, h),
-                ]
-              )
+              h.li
+                .key(globalThis.String(entry.id))
+                .class('flex flex-col gap-1')
+                .children(
+                  h.span.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children(entry.time),
+                  Kit.JsonBlock(h, entry.json)
+                )
             )
           ),
-      }),
-    ]
-  )
+      })
+    )
 
 /**
  * Send box of a bidirectional call — the only model where the client keeps talking after
  * the channel is open. Nothing can be sent once the call has completed or failed: the
  * channel is gone.
  */
-const sendRequestView = (model: Model, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-2')],
-    [
-      Kit.textArea(
-        {
-          id: `dxlink-rpc-send-${model.channelId}`,
-          label: 'Send another request',
-          value: model.sendJson,
-          rows: 4,
-          onInput: (value) => Message.UpdatedSendJson({ value }),
-          isDisabled: !canDraft(model),
-        },
-        h
-      ),
-      Validation.match(model.sendValidation, {
-        Pending: () => h.empty,
-        Valid: () => h.empty,
-        Invalid: ({ error }) => Kit.notice(error, 'Danger', h),
-      }),
-      h.div(
-        [],
-        [
-          Kit.button(
-            {
-              label: 'Send',
-              onClick: Message.ClickedSend(),
-              variant: 'Primary',
-              isDisabled: !canSend(model),
-            },
-            h
-          ),
-        ]
-      ),
-    ]
+const SendRequestBox = (h: H, model: RpcChannelModel) =>
+  h.div.class('flex flex-col gap-2').children(
+    Kit.TextArea(h, {
+      id: h.id('send'),
+      label: 'Send another request',
+      value: model.sendJson,
+      rows: 4,
+      onInput: (value) => RpcChannelMessage.UpdatedSendJson({ value }),
+      disabled: !canDraft(model),
+    }),
+    Validation.match(model.sendValidation, {
+      Pending: () => null,
+      Valid: () => null,
+      Invalid: ({ error }) => Kit.Notice(h, error, 'Danger'),
+    }),
+    h.div.children(
+      Kit.Button(h, {
+        label: 'Send',
+        onClick: RpcChannelMessage.ClickedSend(),
+        variant: 'Primary',
+        disabled: !canSend(model),
+      })
+    )
   )
 
 const noResponseText = (callState: CallState): string =>
@@ -95,23 +90,19 @@ const noResponseText = (callState: CallState): string =>
     Match.exhaustive
   )
 
-/** RPC channel — one method of a protobuf service, bound to the connection. */
-export const view = Submodel.defineView<Model, Message>((model, h) =>
-  h.div(
-    [h.Class('flex flex-col gap-4')],
-    [
-      h.div(
-        [h.Class('flex flex-wrap gap-1')],
-        [
-          Kit.chip(model.config.modelLabel, 'Neutral', h),
-          Kit.chip(`in: ${model.config.inputTypeName}`, 'Neutral', h),
-          Kit.chip(`out: ${model.config.outputTypeName}`, 'Neutral', h),
-        ]
-      ),
-      isClosed(model) ? Kit.notice('The channel is closed.', 'Neutral', h) : h.empty,
-      model.config.isBidirectional && !isClosed(model) ? sendRequestView(model, h) : h.empty,
-      messageList('Sent', model.requests, 'Nothing sent yet.', h),
-      messageList('Received', model.responses, noResponseText(model.callState), h),
-    ]
-  )
-)
+/** RPC channel body — one method of a protobuf service, bound to the connection. */
+export const ChannelBody = (h: H, model: RpcChannelModel) =>
+  h.div
+    .class('flex flex-col gap-4')
+    .children(
+      h.div
+        .class('flex flex-wrap gap-1')
+        .children(
+          Kit.Chip(h, model.config.modelLabel, 'Neutral'),
+          Kit.Chip(h, `in: ${model.config.inputTypeName}`, 'Neutral'),
+          Kit.Chip(h, `out: ${model.config.outputTypeName}`, 'Neutral')
+        ),
+      model.config.isBidirectional && !isClosed(model) ? SendRequestBox(h, model) : null,
+      MessageList(h, 'Sent', model.requests, 'Nothing sent yet.'),
+      MessageList(h, 'Received', model.responses, noResponseText(model.callState))
+    )

@@ -1,48 +1,56 @@
-import { Submodel } from 'foldkit'
-import type { Html, HtmlBuilder } from 'foldkit/html'
+import type { Html } from '@effect/ui/html'
 
 import { Kit } from '@dxfeed/dxlink-console-foldkit-core'
 
-import type { Message } from '../message'
-import { Lifecycle, type Model, View } from '../model'
-import { chartView } from './chart'
-import { eventsSection, subscriptionsView } from './subscriptions'
+import { ICON_FEED } from '../../viewKit'
+import { FeedChannelMessage } from '../message'
+import { type FeedChannelModel, Lifecycle, View } from '../model'
+import { summarize } from '../summary'
+import { ChartView } from './chart'
+import { EventsSection, SubscriptionsView } from './subscriptions'
 
-const openingView = (h: HtmlBuilder<Message>): Html =>
-  Kit.notice('Opening the channel…', 'Neutral', h)
-
-const failedToOpenView = (h: HtmlBuilder<Message>): Html =>
-  Kit.notice(
-    'The channel could not be opened. The reason is in the errors of this channel.',
-    'Danger',
-    h
-  )
-
-const openedView = (model: Model, h: HtmlBuilder<Message>): Html =>
-  View.match(model.view, {
-    Subscriptions: ({ state }) => subscriptionsView(model, state, h),
-    Chart: ({ state }) => chartView(model, state, h),
-  })
+type H = Html.H<FeedChannelMessage>
 
 /** What a closed channel leaves to read: the events it received, and no form to act on. */
-const closedView = (model: Model, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class('flex flex-col gap-4')],
-    [
-      Kit.notice('The channel is closed and accepts no further input.', 'Neutral', h),
-      View.match(model.view, {
-        Subscriptions: ({ state }) => eventsSection(state, h),
-        Chart: () => h.empty,
-      }),
-    ]
+const ClosedView = (h: H, model: FeedChannelModel) =>
+  h.div.class('flex flex-col gap-4').children(
+    Kit.Notice(h, 'The channel is closed and accepts no further input.', 'Neutral'),
+    View.match(model.view, {
+      Subscriptions: ({ state }) => EventsSection(h, state),
+      Chart: () => null,
+    })
   )
 
 /** The body of a FEED card. The forms that act on the channel exist only while it is opened. */
-export const view = Submodel.defineView<Model, Message>((model, h) =>
+const FeedChannelBody = (h: H, model: FeedChannelModel) =>
   Lifecycle.match(model.lifecycle, {
-    Opening: () => openingView(h),
-    Opened: () => openedView(model, h),
-    FailedToOpen: () => failedToOpenView(h),
-    Closed: () => closedView(model, h),
+    Opening: () => Kit.Notice(h, 'Opening the channel…', 'Neutral'),
+    Opened: () =>
+      View.match(model.view, {
+        Subscriptions: ({ state }) => SubscriptionsView(h, state),
+        Chart: ({ state }) => ChartView(h, state),
+      }),
+    FailedToOpen: () =>
+      Kit.Notice(
+        h,
+        'The channel could not be opened. The reason is in the errors of this channel.',
+        'Danger'
+      ),
+    Closed: () => ClosedView(h, model),
   })
-)
+
+/** A FEED channel's whole card: the header the console's cards share, then the FEED body. */
+export const FeedChannelView = (h: H, model: FeedChannelModel) =>
+  Kit.ChannelCard(h, {
+    channelId: model.channelId,
+    label: 'Feed',
+    iconPath: ICON_FEED,
+    card: model.card,
+    summary: summarize(model),
+    onToggle: FeedChannelMessage.ClickedToggleCard(),
+    onClose: FeedChannelMessage.ClickedCloseCard(),
+    onClearErrors: FeedChannelMessage.ClickedClearCardErrors(),
+    onRequestedOpenErrors: FeedChannelMessage.RequestedOpenCardErrors(),
+    onRequestedCloseErrors: FeedChannelMessage.RequestedCloseCardErrors(),
+    children: [FeedChannelBody(h, model)],
+  })

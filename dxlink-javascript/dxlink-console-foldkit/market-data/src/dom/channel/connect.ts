@@ -1,5 +1,5 @@
-import { Array, Duration, Effect, Queue, Schema, type Scope, Stream, pipe } from 'effect'
-import { defineTaggedUnion } from 'foldkit/schema'
+import { UiSchema } from '@effect/ui'
+import { Array, Duration, Effect, Option, Queue, Schema, type Scope, Stream, pipe } from 'effect'
 
 import {
   DXLinkChannelState,
@@ -20,11 +20,20 @@ import {
 
 import { Book, Config, Ladder } from '../domain'
 import { errorMessage, reportFailure } from '../failure'
-import { type DomHandle, DomHandles, type DomServices } from '../service'
-import { Message } from './message'
-import { ChannelState, type Model } from './model'
+import { type DomHandle, DomHandles } from '../service'
+import { DomChannelMessage } from './message'
+import { ChannelState } from './model'
 
-type Emit = (message: Message) => void
+type Emit = (message: DomChannelMessage) => void
+
+/** The card a live DOM channel is opened for: its id, and the config it was opened with. */
+export type DomTarget = Readonly<{ channelId: string; config: Config.DomConfig }>
+
+/** What the live side of a card starts from: `None` when the card's config could not be read. */
+export type DomLive = Readonly<{
+  channelId: string
+  maybeConfig: Option.Option<Config.DomConfig>
+}>
 
 /** How long events are gathered before they are let through (~10 fps). */
 const FLUSH_INTERVAL = Duration.millis(100)
@@ -32,7 +41,7 @@ const FLUSH_INTERVAL = Duration.millis(100)
 const MAX_BATCH_SIZE = 4096
 
 /** What a live DOM channel reports through its listeners, before it becomes a Message. */
-export const DomEvent = defineTaggedUnion({
+export const DomEvent = UiSchema.TaggedEnum({
   Snapshot: { snapshot: Book.DomSnapshot },
   ChangedState: { channelState: ChannelState },
   ChangedConfig: { applied: Config.AppliedConfig },
@@ -57,15 +66,16 @@ export const coalesceSnapshots = (events: ReadonlyArray<DomEvent>): ReadonlyArra
       )
   )
 
-const toMessage = (event: DomEvent): Effect.Effect<Message> =>
+const toMessage = (event: DomEvent): Effect.Effect<DomChannelMessage> =>
   DomEvent.match(event, {
-    Snapshot: ({ snapshot }) => Effect.succeed(Message.ReceivedSnapshot({ snapshot })),
+    Snapshot: ({ snapshot }) => Effect.succeed(DomChannelMessage.ReceivedSnapshot({ snapshot })),
     ChangedState: ({ channelState }) =>
-      Effect.succeed(Message.ChangedChannelState({ channelState })),
-    ChangedConfig: ({ applied }) => Effect.succeed(Message.ChangedAppliedConfig({ applied })),
+      Effect.succeed(DomChannelMessage.ChangedChannelState({ channelState })),
+    ChangedConfig: ({ applied }) =>
+      Effect.succeed(DomChannelMessage.ChangedAppliedConfig({ applied })),
     Failed: ({ type, message }) =>
       Effect.map(reportError({ type, message }), (error) =>
-        Message.ReportedChannelError({ error })
+        DomChannelMessage.ReportedChannelError({ error })
       ),
   })
 
@@ -108,7 +118,7 @@ const release = ({ dom, detach }: DomHandle): Effect.Effect<void, string> =>
 /** A live channel that is being listened to, and what it said about itself when it opened. */
 export type OpenedDom = Readonly<{
   handle: DomHandle
-  succeeded: typeof Message.SucceededOpenDomChannel.Type
+  succeeded: Extract<DomChannelMessage, { _tag: 'SucceededOpenDomChannel' }>
 }>
 
 /**
@@ -182,7 +192,7 @@ export const openDom = (
         dom.addStateChangeListener(handleState)
         dom.getChannel().addErrorListener(handleError)
 
-        return Message.SucceededOpenDomChannel({
+        return DomChannelMessage.SucceededOpenDomChannel({
           protocolChannelId: dom.id,
           parameters: describeChannelParameters(dom.getChannel().parameters),
           channelState: dom.getState(),
@@ -214,7 +224,7 @@ export const acquireHandle = <Acquired extends Readonly<{ handle: DomHandle }>>(
 
 const emitFailedOpen = (message: string, emit: Emit): Effect.Effect<void> =>
   Effect.map(reportFailure(message), (error) => {
-    emit(Message.FailedOpenDomChannel({ error }))
+    emit(DomChannelMessage.FailedOpenDomChannel({ error }))
   })
 
 /**
@@ -223,7 +233,7 @@ const emitFailedOpen = (message: string, emit: Emit): Effect.Effect<void> =>
  */
 export const connectWith = (
   client: DXLinkClient,
-  channel: Model,
+  channel: DomTarget,
   emit: Emit
 ): Effect.Effect<void, never, Scope.Scope | DomHandles> =>
   Effect.gen(function* () {
@@ -250,8 +260,15 @@ export const connectWith = (
  * batches, and keeps the channel registered in {@link DomHandles}. Closing the scope closes
  * the protocol channel.
  */
-export const connect: ChannelConnect<Model, Message, DomServices> = (channel, emit) =>
-  Effect.matchEffect(DxLinkClient.get, {
-    onFailure: () => emitFailedOpen('DOM channel opened without an active connection', emit),
-    onSuccess: (client) => connectWith(client, channel, emit),
+export const connect: ChannelConnect<DomLive, DomChannelMessage, DomHandles | DxLinkClient> = (
+  { channelId, maybeConfig },
+  emit
+) =>
+  Option.match(maybeConfig, {
+    onNone: () => emitFailedOpen('The configuration of this DOM channel could not be read', emit),
+    onSome: (config) =>
+      Effect.gen(function* () {
+        const client = yield* DxLinkClient
+        yield* connectWith(client, { channelId, config }, emit)
+      }),
   })

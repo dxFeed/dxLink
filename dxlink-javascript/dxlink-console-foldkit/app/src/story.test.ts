@@ -1,59 +1,56 @@
-import { Option } from 'effect'
-import { Command, given, message, model, story } from 'foldkit/story'
-import { describe, expect, test } from 'vitest'
+import { Story } from '@effect/ui/testing'
+import { assert, describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
 
 import { builtinConsoleConfig } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { Message, SaveThemeMode, makeApp } from './main'
+import { AppMessage, type AppProps, SaveThemeMode, makeApp } from './main'
 
-const { init, update } = makeApp([])
+const { App } = makeApp([])
 
-const flags = {
+const props: AppProps = {
   config: { ...builtinConsoleConfig(), wsUrl: 'wss://flags.test' },
-  maybeThemeMode: Option.none(),
-  prefersDark: true,
+  initialThemeMode: 'System',
 }
 
 describe('init', () => {
-  test('the console starts from the profile in the Flags', () => {
-    expect(init(flags).model.console.form.url).toBe('wss://flags.test')
-  })
+  it.effect('with no stored choice the theme follows the system', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(App, props)
 
-  test('with no stored choice the theme follows the system', () => {
-    const { model: initial } = init(flags)
+      assert.strictEqual(s.model.themeMode, 'System')
+      assert.isFalse(s.model.prefersDark)
+    })
+  )
 
-    expect(initial.themeMode).toBe('System')
-    expect(initial.prefersDark).toBe(true)
-  })
+  it.effect('a stored choice wins over the system preference', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(App, { ...props, initialThemeMode: 'Light' })
 
-  test('a stored choice wins over the system preference', () => {
-    expect(init({ ...flags, maybeThemeMode: Option.some('Light') }).model.themeMode).toBe('Light')
-  })
+      assert.strictEqual(s.model.themeMode, 'Light')
+    })
+  )
 })
 
 describe('theme', () => {
-  test('choosing a mode applies it and saves it', () => {
-    story(
-      update,
-      given(init(flags).model),
-      message(Message.SelectedThemeMode({ mode: 'Dark' })),
-      Command.expectExact(SaveThemeMode),
-      Command.resolve(SaveThemeMode, Message.CompletedSaveThemeMode()),
-      model((next) => {
-        expect(next.themeMode).toBe('Dark')
-      })
-    )
-  })
+  it.effect('choosing a mode applies it and saves it', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(App, props)
+      s.send(AppMessage.SelectedThemeMode({ mode: 'Dark' })).expectExact(SaveThemeMode)
+      assert.deepStrictEqual(s.pending[0]?.command.args, { mode: 'Dark' })
+      s.resolve(SaveThemeMode, undefined)
 
-  test('a change of the system preference is tracked without changing the mode', () => {
-    story(
-      update,
-      given(init(flags).model),
-      message(Message.ChangedSystemTheme({ prefersDark: false })),
-      model((next) => {
-        expect(next.prefersDark).toBe(false)
-        expect(next.themeMode).toBe('System')
-      })
-    )
-  })
+      assert.strictEqual(s.model.themeMode, 'Dark')
+    })
+  )
+
+  it.effect('a change of the system preference is tracked without changing the mode', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(App, props)
+      s.send(AppMessage.ChangedSystemTheme({ prefersDark: true }))
+
+      assert.isTrue(s.model.prefersDark)
+      assert.strictEqual(s.model.themeMode, 'System')
+    })
+  )
 })

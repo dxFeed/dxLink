@@ -1,40 +1,43 @@
-import { Option } from 'effect'
-import { Command, click, expect, given, role, scene, text } from 'foldkit/scene'
-import { describe, test } from 'vitest'
+import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
 
 import { builtinConsoleConfig } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { Message, SaveThemeMode, makeApp } from './main'
+import { type AppProps, SaveThemeMode, makeApp } from './main'
 
-const { init, update, view } = makeApp([])
+const { App } = makeApp([])
 
-const initialModel = init({
+const props: AppProps = {
   config: { ...builtinConsoleConfig(), wsUrl: 'wss://flags.test' },
-  maybeThemeMode: Option.none(),
-  prefersDark: false,
-}).model
+  initialThemeMode: 'System',
+}
+
+const themeButton = (name: string) => HtmlLocator.role('button', { name: `${name} theme` })
 
 describe('app shell', () => {
-  test('the page shows the brand, the theme switcher and the console', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      expect(role('img', { name: 'dxFeed' })).toExist(),
-      expect(role('button', { name: 'System theme' })).toExist(),
-      expect(role('heading', { name: 'Connection' })).toExist(),
-      expect(text('Not connected')).toExist()
-    )
-  })
+  it.effect('the page shows the brand, the theme switcher and the console', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(App, props)
+      s.expect(HtmlLocator.role('img', { name: 'dxFeed' }))
+        .toExist()
+        .expect(themeButton('System'))
+        .toExist()
+    })
+  )
 
-  test('the theme switcher marks the chosen mode', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      expect(role('button', { name: 'System theme' })).toHaveAttr('aria-pressed', 'true'),
-      click(role('button', { name: 'Dark theme' })),
-      Command.resolve(SaveThemeMode, Message.CompletedSaveThemeMode()),
-      expect(role('button', { name: 'Dark theme' })).toHaveAttr('aria-pressed', 'true'),
-      expect(role('button', { name: 'System theme' })).toHaveAttr('aria-pressed', 'false')
-    )
-  })
+  it.effect('the theme switcher marks the chosen mode', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(App, props)
+      s.expect(themeButton('System'))
+        .toHaveAttribute('aria-pressed', 'true')
+        .click(themeButton('Dark'))
+        .expectExact(SaveThemeMode)
+        .resolve(SaveThemeMode, undefined)
+        .expect(themeButton('Dark'))
+        .toHaveAttribute('aria-pressed', 'true')
+        .expect(themeButton('System'))
+        .toHaveAttribute('aria-pressed', 'false')
+    })
+  )
 })

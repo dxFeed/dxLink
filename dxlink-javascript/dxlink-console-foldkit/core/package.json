@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "description": "dxLink console core on Foldkit: connection, auth, the channel-plugin registry and the configuration profile",
+  "description": "dxLink console core on Effect UI: connection, auth, the channel-plugin registry and the configuration profile",
   "exports": {
     ".": "./src/index.ts"
   },
@@ -15,15 +15,15 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@dxfeed/dxlink-api": "workspace:*",
     "@effect/platform-browser": "4.1.5",
-    "@foldkit/ui": "0.171.0",
-    "effect": "4.1.5",
-    "foldkit": "0.171.0",
-    "@dxfeed/dxlink-api": "workspace:*"
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@859a30f",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@859a30f",
+    "effect": "4.1.5"
   },
   "devDependencies": {
     "@effect/tsgo": "0.50.0",
-    "@foldkit/oxlint-plugin": "0.15.4",
+    "@effect/vitest": "4.1.5",
     "happy-dom": "^20.14.5",
     "oxlint": "1.85.0",
     "oxlint-tsgolint": "7.0.2003",

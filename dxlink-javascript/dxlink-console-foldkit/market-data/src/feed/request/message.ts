@@ -1,12 +1,14 @@
+import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
-import { defineMessageUnion } from 'foldkit/message'
 
-import { RadioGroup } from '@foldkit/ui'
+import { Feed } from '../domain'
 
-export const Message = defineMessageUnion({
-  GotViewRadioGroupMessage: { message: RadioGroup.Message },
+export const FeedRequestMessage = UiSchema.TaggedEnum({
+  PickedView: { view: Feed.FeedView },
   UpdatedFeed: { value: Schema.String },
   UpdatedSpace: { value: Schema.String },
-  ToggledFeedSection: { isOpen: Schema.Boolean },
+  ToggledFeedSection: { open: Schema.Boolean },
+  ClickedOpenChannel: {},
+  ClickedCancel: {},
 })
-export type Message = typeof Message.Type
+export type FeedRequestMessage = typeof FeedRequestMessage.Type

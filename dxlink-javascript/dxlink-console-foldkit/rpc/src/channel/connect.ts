@@ -1,15 +1,4 @@
-import {
-  Array,
-  Clock,
-  Duration,
-  Effect,
-  Option,
-  Queue,
-  Schema,
-  type Scope,
-  Stream,
-  pipe,
-} from 'effect'
+import { Array, Clock, Duration, Effect, Option, Queue, type Scope, Stream, pipe } from 'effect'
 
 import type { DescMethod, DescService, Message as ProtobufMessage } from '@bufbuild/protobuf'
 import {
@@ -28,38 +17,36 @@ import {
   unknownFailure,
 } from '../call'
 import { Descriptors } from '../domain'
-import {
-  type CallHandle,
-  RpcHandles,
-  type RpcRegistry,
-  type RpcServices,
-  resolveMethod,
-} from '../service'
-import { Message } from './message'
-import { type Model, stampJson } from './model'
+import type { Config } from '../request/model'
+import { type CallHandle, RpcHandles, type RpcRegistry, resolveMethod } from '../service'
+import { RpcChannelMessage } from './message'
+import { stampJson } from './model'
+
+/** What the live side of a channel opens: the call its config names, filed under its card. */
+export type CallChannel = Readonly<{ channelId: string; config: Config }>
 
 const EVENT_WINDOW = Duration.millis(100)
 const EVENT_WINDOW_SIZE = 512
 
-const isReceivedResponses = Schema.is(Message.ReceivedResponses)
+const isReceivedResponses = RpcChannelMessage.is('ReceivedResponses')
 
 /**
- * Turn what a live call reported within one window into Messages, in order. Consecutive
- * responses become one Message, so a fast stream costs one update per window rather than one
+ * Turn what a live call reported within one window into messages, in order. Consecutive
+ * responses become one message, so a fast stream costs one update per window rather than one
  * per response.
  */
 export const toMessages = (
   events: ReadonlyArray<CallEvent>,
   time: string
-): ReadonlyArray<Message> =>
-  Array.reduce(events, Array.empty<Message>(), (messages, event) => {
+): ReadonlyArray<RpcChannelMessage> =>
+  Array.reduce(events, Array.empty<RpcChannelMessage>(), (messages, event) => {
     if (event._tag === 'Ended') {
-      return Array.append(messages, Message.EndedCall())
+      return Array.append(messages, RpcChannelMessage.EndedCall())
     }
     if (event._tag === 'Failed') {
       return Array.append(
         messages,
-        Message.FailedCall({ error: { type: event.type, message: event.message, time } })
+        RpcChannelMessage.FailedCall({ error: { type: event.type, message: event.message, time } })
       )
     }
     const response = { time, json: event.json }
@@ -68,11 +55,14 @@ export const toMessages = (
       Array.last(messages),
       Option.filter(isReceivedResponses),
       Option.match({
-        onNone: () => Array.append(messages, Message.ReceivedResponses({ responses: [response] })),
+        onNone: () =>
+          Array.append(messages, RpcChannelMessage.ReceivedResponses({ responses: [response] })),
         onSome: (last) =>
           Array.append(
             Array.dropRight(messages, 1),
-            Message.ReceivedResponses({ responses: Array.append(last.responses, response) })
+            RpcChannelMessage.ReceivedResponses({
+              responses: Array.append(last.responses, response),
+            })
           ),
       })
     )
@@ -84,7 +74,7 @@ export const toMessages = (
  */
 const forwardEvents = (
   events: Queue.Dequeue<CallEvent>,
-  emit: (message: Message) => void
+  emit: (message: RpcChannelMessage) => void
 ): Effect.Effect<void> =>
   Stream.fromQueue(events).pipe(
     Stream.takeUntil((event) => event._tag === 'Ended' || event._tag === 'Failed'),
@@ -154,9 +144,9 @@ const acquireCall = (
  */
 const openCall = <Client, Services>(
   transport: CallTransport<Client, Services>,
-  { channelId, config }: Model,
+  { channelId, config }: CallChannel,
   onEvent: (event: CallEvent) => void
-): Effect.Effect<Message, never, Scope.Scope | RpcRegistry | RpcHandles | Services> =>
+): Effect.Effect<RpcChannelMessage, never, Scope.Scope | RpcRegistry | RpcHandles | Services> =>
   Effect.gen(function* () {
     const { service, method } = yield* Effect.mapError(
       resolveMethod({
@@ -185,26 +175,26 @@ const openCall = <Client, Services>(
       })
     )
 
-    return Message.SucceededOpenCall({ sent: yield* stampJson(sentJson) })
+    return RpcChannelMessage.SucceededOpenCall({ sent: yield* stampJson(sentJson) })
   }).pipe(
     Effect.catch((failure) =>
-      Effect.map(reportError(failure), (error) => Message.FailedOpenCall({ error }))
+      Effect.map(reportError(failure), (error) => RpcChannelMessage.FailedOpenCall({ error }))
     )
   )
 
 /**
  * The live side of a channel over a given transport.
  *
- * Opens the call the channel's Model names and keeps it filed under the channel's id until
+ * Opens the call the channel's config names and keeps it filed under the channel's id until
  * the scope closes, which stops it. Emits whether the call opened, then what it reports:
  * responses in windows of about a tenth of a second, its end, its failure. A call that cannot
- * be opened is a `FailedOpenCall` Message, never a failure of the Effect.
+ * be opened is a `FailedOpenCall` message, never a failure of the Effect.
  */
 export const makeConnect =
   <Client, Services>(transport: CallTransport<Client, Services>) =>
   (
-    channel: Model,
-    emit: (message: Message) => void
+    channel: CallChannel,
+    emit: (message: RpcChannelMessage) => void
   ): Effect.Effect<void, never, Scope.Scope | RpcRegistry | RpcHandles | Services> =>
     Effect.gen(function* () {
       const events = yield* Effect.acquireRelease(Queue.unbounded<CallEvent>(), Queue.shutdown)
@@ -219,9 +209,11 @@ export const makeConnect =
     })
 
 /** The live side of a channel on the console's dxLink connection. */
-export const connect: ChannelConnect<Model, Message, RpcServices> = makeConnect({
-  client: Effect.catchTag(DxLinkClient.get, 'ResourceNotAvailable', () =>
-    Effect.fail(unknownFailure('RPC channel opened without an active connection'))
-  ),
+export const connect: ChannelConnect<
+  CallChannel,
+  RpcChannelMessage,
+  RpcRegistry | RpcHandles | DxLinkClient
+> = makeConnect({
+  client: DxLinkClient.useSync((client) => client),
   start: startCall,
 })

@@ -1,6 +1,7 @@
-import { Effect, Option, type Schema, type Scope } from 'effect'
-import { Submodel, type Update } from 'foldkit'
+import { type Component, UiSchema } from '@effect/ui'
+import { type Effect, type Option, Schema, type Scope } from 'effect'
 
+import type { DxLinkClient } from '../client'
 import type { TimestampedError } from '../domain/error'
 
 /** How a status chip is coloured. */
@@ -10,10 +11,7 @@ export type Tone = 'Neutral' | 'Success' | 'Warning' | 'Danger'
 export type ChannelStatus = Readonly<{ label: string; tone: Tone }>
 
 /**
- * What a channel says about itself in the header of its card.
- *
- * The card belongs to the channels area, which renders every kind the same way; the channel
- * supplies only the facts, so its own view is the body alone.
+ * What a channel says about itself in the header of its card, as `Kit.ChannelCard` draws it.
  */
 export type ChannelSummary = Readonly<{
   subtitle: string
@@ -33,211 +31,140 @@ export type ChannelSummary = Readonly<{
 }>
 
 /**
+ * What a plugin's Request component tells the console.
+ *
+ * - `RequestedOpen`: open a channel with this config, encoded with the plugin's
+ *   {@link makeChannelConfig} codec. The console adds a card and closes the dialog.
+ * - `RequestedCancel`: close the dialog without opening anything.
+ *
+ * Draw both buttons with `Kit.RequestForm`.
+ */
+export const ChannelRequestEvents = UiSchema.TaggedEnum({
+  RequestedOpen: { config: Schema.Json },
+  RequestedCancel: {},
+})
+export type ChannelRequestEvents = typeof ChannelRequestEvents.Type
+
+/**
+ * The props of a plugin's Channel component.
+ *
+ * - `channelId`: the card's own sequential id. It is unique among the console's cards, and is
+ *   the address a plugin's `ChannelHandles` file the channel's live dxLink object under.
+ * - `config`: the config the plugin's Request emitted, as JSON. Decode it in `init` with the
+ *   plugin's {@link makeChannelConfig} codec.
+ */
+export const ChannelProps = Schema.Struct({
+  channelId: Schema.String,
+  config: Schema.Json,
+})
+export type ChannelProps = typeof ChannelProps.Type
+
+/**
+ * A plugin's Request component: the form in the request dialog.
+ *
+ * It takes no props, provides its own Layers, and emits {@link ChannelRequestEvents}. The
+ * console keeps it alive between dialog opens, so a half-filled form survives closing the
+ * dialog and several similar channels are quick to open.
+ */
+export type ChannelRequestComponent = Component.Mountable<{}, ChannelRequestEvents, never>
+
+/**
+ * A plugin's Channel component: one card.
+ *
+ * It takes {@link ChannelProps}, emits nothing, and requires {@link DxLinkClient} only: it
+ * provides its own Layers (its Commands, its `ChannelHandles`) with `Component.provide`. It
+ * draws the whole card with `Kit.ChannelCard` and runs its live work with `channelLive`.
+ * The console treats it as a failure boundary: a channel that fails shows a failed card and
+ * its cause goes to the connection's error log.
+ */
+export type ChannelComponent = Component.Mountable<ChannelProps, never, DxLinkClient>
+
+/**
+ * One channel service, as the console sees it.
+ *
+ * The console knows nothing about FEED, DOM or RPC: it renders an add-button per registered
+ * plugin, shows the plugin's Request in the request dialog, adds a card for each config the
+ * Request emits, and renders the plugin's Channel for that card inside the session.
+ */
+export type ChannelPlugin = Readonly<{
+  /**
+   * Stable identifier for this service, unique among the registered plugins.
+   *
+   * Any string: core deliberately holds no list of known kinds, so a host can register a
+   * service this package has never heard of.
+   */
+  kind: string
+  /** Add-button label; also the channel title. */
+  label: string
+  /** SVG path data for a 24×24 outline icon; see `Kit.Icon`. */
+  iconPath: string
+  dialogTitle: string
+  /** Widened for forms that need the room — the RPC form carries three panes. */
+  dialogWidth: 'Narrow' | 'Wide'
+  Request: ChannelRequestComponent
+  Channel: ChannelComponent
+}>
+
+/**
+ * Declare a channel plugin. `dialogWidth` defaults to `'Narrow'`.
+ */
+export const defineChannelPlugin = (
+  plugin: Readonly<{
+    kind: string
+    label: string
+    iconPath: string
+    dialogTitle: string
+    dialogWidth?: 'Narrow' | 'Wide'
+    Request: ChannelRequestComponent
+    Channel: ChannelComponent
+  }>
+): ChannelPlugin => ({
+  kind: plugin.kind,
+  label: plugin.label,
+  iconPath: plugin.iconPath,
+  dialogTitle: plugin.dialogTitle,
+  dialogWidth: plugin.dialogWidth ?? 'Narrow',
+  Request: plugin.Request,
+  Channel: plugin.Channel,
+})
+
+/** How a plugin's config crosses from its Request to its Channel. */
+export type ChannelConfigCodec<Config> = Readonly<{
+  /** The config as the Request emits it in `RequestedOpen`. */
+  encode: (config: Config) => Schema.Json
+  /** The config a Channel was opened with, or `None` when `props.config` is not one. */
+  decode: (config: Schema.Json) => Option.Option<Config>
+}>
+
+/**
+ * The JSON codec of a plugin's config Schema, shared by its Request and its Channel.
+ *
+ * The Schema may hold anything with a JSON form (`Option`s included), since it is encoded
+ * with `Schema.toCodecJson`.
+ */
+export const makeChannelConfig = <Config, Encoded>(
+  schema: Schema.Codec<Config, Encoded>
+): ChannelConfigCodec<Config> => {
+  const json = Schema.toCodecJson(schema)
+  const encode = Schema.encodeSync(json)
+  const decode = Schema.decodeUnknownOption(json)
+
+  return {
+    encode: (config) => encode(config),
+    decode: (config) => decode(config),
+  }
+}
+
+/**
  * The live side of one channel.
  *
- * Open the protocol channel, emit its Messages, and run its event consumer here.
- * Core runs this Effect in a card-owned scope. Finishing the Effect, closing the card,
- * or ending the session releases its handles and listeners. Defects anywhere in the
- * Effect reach core and are reported on the console.
+ * Open the protocol channel, emit its messages, and run its event consumer here. Core runs
+ * this Effect in a scope of its own, through {@link channelLive}: the scope closes when the
+ * Effect finishes, when the card stops asking for live work, or when the session ends, which
+ * releases its handles and listeners. A defect anywhere in it becomes the channel's
+ * `onDefect` message.
  */
 export type ChannelConnect<Channel, ChannelMessage, Services = never> = (
   channel: Channel,
   emit: (message: ChannelMessage) => void
 ) => Effect.Effect<void, never, Scope.Scope | Services>
-
-/**
- * One channel service, as the channels area sees it.
- *
- * The area knows nothing about FEED, DOM or RPC: it renders an add-button per registered
- * plugin, holds one request per plugin, asks the plugin to turn that request into a channel,
- * and then delegates the channel's Messages and view back to it.
- *
- * A plugin is two Submodels:
- *
- *  - `request` — the form shown in the request dialog. One instance per plugin, created when
- *    the console starts and kept between dialog opens so several similar channels are quick
- *    to create.
- *  - `channel` — one open channel. Created from the request's config, and never removed while
- *    its session lasts: a closed channel stays on screen as a record.
- *
- * The channel's live dxLink object is not the plugin's to open or close. `channel.connect`
- * describes it as a scoped Effect, and the console scopes that Effect to the live card in the current session; see {@link ChannelConnect}.
- *
- * The plugin reaches the connection through `DxLinkClient.get` inside its Commands. That and
- * this contract are the whole host API.
- */
-export type ChannelPlugin<
-  Request,
-  RequestMessage,
-  Config,
-  Channel,
-  ChannelMessage,
-  Services = never,
-> = Readonly<{
-  /**
-   * Stable identifier for this service, unique among the registered plugins.
-   *
-   * Any string: core deliberately holds no list of known kinds, so a host can register a
-   * service this package has never heard of. Whoever reads a configured kind name is the one
-   * who validates it, against the plugins actually registered.
-   */
-  kind: string
-  /** Add-button label; also the channel title. */
-  label: string
-  /** SVG path data for a 24×24 outline icon; see `Kit.icon`. */
-  iconPath: string
-  dialogTitle: string
-  /** Widened for forms that need the room — the RPC form carries three panes. */
-  dialogWidth?: 'Narrow' | 'Wide'
-  request: Readonly<{
-    init: () => Update.Return<Request, RequestMessage, Services>
-    update: (
-      request: Request,
-      message: RequestMessage
-    ) => Update.Return<Request, RequestMessage, Services>
-    view: Submodel.View<Request, RequestMessage>
-    /**
-     * The config to open a channel with, or `None` while this request cannot produce one.
-     * "Open channel" is enabled exactly when this is `Some`.
-     */
-    toConfig: (request: Request) => Option.Option<Config>
-    Model: Schema.Schema<Request>
-    Message: Schema.Schema<RequestMessage>
-    isModel: (value: unknown) => value is Request
-    isMessage: (value: unknown) => value is RequestMessage
-  }>
-  channel: Readonly<{
-    /** `channelId` is the card's own id — the address {@link ChannelEvent} uses. */
-    init: (
-      input: Readonly<{ channelId: string; config: Config }>
-    ) => Update.Return<Channel, ChannelMessage, Services>
-    update: (
-      channel: Channel,
-      message: ChannelMessage
-    ) => Update.Return<Channel, ChannelMessage, Services>
-    /** The body of the channel's card. The header is rendered from {@link ChannelSummary}. */
-    view: Submodel.View<Channel, ChannelMessage>
-    summarize: (channel: Channel) => ChannelSummary
-    /**
-     * The channel as it reads once the user has closed its card. A pure transition: the live
-     * object behind it is released by the console, which stops running `connect`.
-     */
-    close: (channel: Channel) => Channel
-    /** Whether this card still needs a live worker. Defaults to true for open cards. */
-    needsConnection?: (channel: Channel) => boolean
-    connect: ChannelConnect<Channel, ChannelMessage, Services>
-    Model: Schema.Schema<Channel>
-    Message: Schema.Schema<ChannelMessage>
-    clearErrors: (channel: Channel) => Channel
-    isModel: (value: unknown) => value is Channel
-    isMessage: (value: unknown) => value is ChannelMessage
-  }>
-}>
-
-/**
- * A plugin as the registry stores it: its Request, Config, Channel and Message types gone.
- *
- * Every value that crosses this boundary is `unknown`, and the plugin narrows each one with
- * its own guard before touching it. That makes the erasure checked rather than assumed: a
- * value a plugin does not recognise is left alone instead of being trusted. Config never
- * crosses at all — `open` goes from a request straight to a channel.
- */
-export type RegisteredChannelPlugin<Services = never> = Readonly<{
-  kind: string
-  label: string
-  iconPath: string
-  dialogTitle: string
-  dialogWidth: 'Narrow' | 'Wide'
-  initRequest: () => Update.Return<unknown, unknown, Services>
-  updateRequest: (request: unknown, message: unknown) => Update.Return<unknown, unknown, Services>
-  requestView: Submodel.View<unknown, unknown>
-  canOpen: (request: unknown) => boolean
-  open: (
-    request: unknown,
-    channelId: string
-  ) => Option.Option<Update.Return<unknown, unknown, Services>>
-  updateChannel: (channel: unknown, message: unknown) => Update.Return<unknown, unknown, Services>
-  channelView: Submodel.View<unknown, unknown>
-  summarize: (channel: unknown) => Option.Option<ChannelSummary>
-  close: (channel: unknown) => unknown
-  clearErrors: (channel: unknown) => unknown
-  needsConnection: (model: unknown) => boolean
-  connect: ChannelConnect<unknown, unknown, Services>
-  requestModel: Schema.Schema<unknown>
-  requestMessage: Schema.Schema<unknown>
-  channelModel: Schema.Schema<unknown>
-  channelMessage: Schema.Schema<unknown>
-}>
-
-/**
- * Declare a channel plugin.
- *
- * Type-checks the descriptor against its own types — the form, the config builder and the
- * channel all have to agree — and then erases them for the registry. This is the only place
- * the erasure happens.
- */
-export const defineChannelPlugin = <
-  Request,
-  RequestMessage,
-  Config,
-  Channel,
-  ChannelMessage,
-  Services = never,
->(
-  plugin: ChannelPlugin<Request, RequestMessage, Config, Channel, ChannelMessage, Services>
-): RegisteredChannelPlugin<Services> => {
-  const { request, channel } = plugin
-
-  return {
-    kind: plugin.kind,
-    label: plugin.label,
-    iconPath: plugin.iconPath,
-    dialogTitle: plugin.dialogTitle,
-    dialogWidth: plugin.dialogWidth ?? 'Narrow',
-    initRequest: request.init,
-    updateRequest: (model, message) =>
-      request.isModel(model) && request.isMessage(message)
-        ? request.update(model, message)
-        : { model },
-    requestView: Submodel.defineView<unknown, unknown>((model, h) =>
-      request.isModel(model)
-        ? h.submodel({
-            slotId: 'request',
-            model,
-            view: request.view,
-            toParentMessage: (message) => message,
-          })
-        : h.empty
-    ),
-    canOpen: (model) => request.isModel(model) && Option.isSome(request.toConfig(model)),
-    open: (model, channelId) =>
-      request.isModel(model)
-        ? Option.map(request.toConfig(model), (config) => channel.init({ channelId, config }))
-        : Option.none(),
-    updateChannel: (model, message) =>
-      channel.isModel(model) && channel.isMessage(message)
-        ? channel.update(model, message)
-        : { model },
-    channelView: Submodel.defineView<unknown, unknown>((model, h) =>
-      channel.isModel(model)
-        ? h.submodel({
-            slotId: 'channel',
-            model,
-            view: channel.view,
-            toParentMessage: (message) => message,
-          })
-        : h.empty
-    ),
-    summarize: (model) =>
-      channel.isModel(model) ? Option.some(channel.summarize(model)) : Option.none(),
-    close: (model) => (channel.isModel(model) ? channel.close(model) : model),
-    clearErrors: (model) => (channel.isModel(model) ? channel.clearErrors(model) : model),
-    needsConnection: (model) =>
-      channel.isModel(model) && (channel.needsConnection?.(model) ?? true),
-    connect: (model, emit) => (channel.isModel(model) ? channel.connect(model, emit) : Effect.void),
-    requestModel: request.Model,
-    requestMessage: request.Message,
-    channelModel: channel.Model,
-    channelMessage: channel.Message,
-  }
-}

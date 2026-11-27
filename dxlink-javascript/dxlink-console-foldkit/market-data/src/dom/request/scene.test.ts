@@ -1,54 +1,101 @@
-import { click, expect, given, label, role, scene, type } from 'foldkit/scene'
-import { describe, test } from 'vitest'
+import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
 
-import { init, update } from './update'
-import { view } from './view'
+import { ChannelRequestEvents } from '@dxfeed/dxlink-console-foldkit-core'
 
-const request = { update, view }
+import { DomConfigCodec } from '../codec'
+import { DomRequest } from './component'
+
+const symbol = HtmlLocator.label('Symbol *')
+const sources = HtmlLocator.label('Sources')
+const feed = HtmlLocator.label('Feed qualification')
+const space = HtmlLocator.label('Feed space')
+const feedSection = HtmlLocator.role('button', { name: 'Feed' })
+const openChannel = HtmlLocator.role('button', { name: 'Open channel' })
 
 describe('request', () => {
-  test('the form starts at AAPL on the AGGREGATE source, with the feed left to the server', () => {
-    scene(
-      request,
-      given(init().model),
-      expect(label('Symbol *')).toHaveValue('AAPL'),
-      expect(label('Sources')).toHaveValue('AGGREGATE'),
-      expect(role('link', { name: 'kb.dxfeed.com' })).toExist(),
-      expect(role('button', { name: 'Feed' })).toHaveAttr('aria-expanded', 'false'),
-      click(role('button', { name: 'Feed' })),
-      expect(role('button', { name: 'Feed' })).toHaveAttr('aria-expanded', 'true'),
-      expect(label('Feed qualification')).toHaveValue(''),
-      expect(label('Feed space')).toHaveValue('')
-    )
-  })
+  it.effect(
+    'the form starts at AAPL on the AGGREGATE source, with the feed left to the server',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(DomRequest, {})
+        s.expect(symbol)
+          .toHaveValue('AAPL')
+          .expect(sources)
+          .toHaveValue('AGGREGATE')
+          .expect(HtmlLocator.role('link', { name: 'kb.dxfeed.com' }))
+          .toExist()
+          .expect(feedSection)
+          .toHaveAttribute('aria-expanded', 'false')
+          .click(feedSection)
+          .expect(feedSection)
+          .toHaveAttribute('aria-expanded', 'true')
+          .expect(feed)
+          .toHaveValue('')
+          .expect(space)
+          .toHaveValue('')
+      })
+  )
 
-  test('every field takes what is typed, a blank symbol included', () => {
-    scene(
-      request,
-      given(init().model),
-      type(label('Symbol *'), ''),
-      type(label('Sources'), 'ntv, glbx'),
-      click(role('button', { name: 'Feed' })),
-      type(label('Feed qualification'), 'delayed'),
-      type(label('Feed space'), 'us'),
-      expect(label('Symbol *')).toHaveValue(''),
-      expect(label('Symbol *')).toBeEnabled(),
-      expect(label('Sources')).toHaveValue('ntv, glbx'),
-      expect(label('Feed qualification')).toHaveValue('delayed'),
-      expect(label('Feed space')).toHaveValue('us')
-    )
-  })
+  it.effect('every field takes what is typed, a blank symbol included', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(DomRequest, {})
+      s.type(symbol, '')
+        .type(sources, 'ntv, glbx')
+        .click(feedSection)
+        .type(feed, 'delayed')
+        .type(space, 'us')
+        .expect(symbol)
+        .toHaveValue('')
+        .expect(symbol)
+        .toBeDisabled(false)
+        .expect(sources)
+        .toHaveValue('ntv, glbx')
+        .expect(feed)
+        .toHaveValue('delayed')
+        .expect(space)
+        .toHaveValue('us')
+    })
+  )
 
-  test('collapsing the Feed section keeps what was typed in it', () => {
-    scene(
-      request,
-      given(init().model),
-      click(role('button', { name: 'Feed' })),
-      type(label('Feed qualification'), 'delayed'),
-      click(role('button', { name: 'Feed' })),
-      expect(role('button', { name: 'Feed' })).toHaveAttr('aria-expanded', 'false'),
-      click(role('button', { name: 'Feed' })),
-      expect(label('Feed qualification')).toHaveValue('delayed')
-    )
-  })
+  it.effect('collapsing the Feed section keeps what was typed in it', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(DomRequest, {})
+      s.click(feedSection)
+        .type(feed, 'delayed')
+        .click(feedSection)
+        .expect(feedSection)
+        .toHaveAttribute('aria-expanded', 'false')
+        .click(feedSection)
+        .expect(feed)
+        .toHaveValue('delayed')
+    })
+  )
+
+  it.effect('a fresh form can open a channel, with the config it shows', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(DomRequest, {})
+      s.expect(openChannel)
+        .toBeDisabled(false)
+        .click(openChannel)
+        .emitted(
+          ChannelRequestEvents.RequestedOpen({
+            config: DomConfigCodec.encode({
+              symbol: 'AAPL',
+              source: 'AGGREGATE',
+              feed: '',
+              space: '',
+            }),
+          })
+        )
+    })
+  )
+
+  it.effect('a blank symbol disables Open channel', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(DomRequest, {})
+      s.type(symbol, '  ').expect(openChannel).toBeDisabled()
+    })
+  )
 })

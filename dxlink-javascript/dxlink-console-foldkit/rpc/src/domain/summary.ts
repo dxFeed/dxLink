@@ -1,5 +1,5 @@
+import { UiSchema } from '@effect/ui'
 import { Array, Option, Schema } from 'effect'
-import { defineTaggedUnion } from 'foldkit/schema'
 
 import {
   type DescField,
@@ -36,7 +36,7 @@ const fieldBase = {
  * A request field a generated control can edit. Fields of any other shape — messages, lists,
  * maps, oneof members — are edited in the request JSON only.
  */
-export const RequestField = defineTaggedUnion({
+export const RequestField = UiSchema.TaggedEnum({
   Enum: {
     ...fieldBase,
     typeName: Schema.String,

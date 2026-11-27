@@ -3,7 +3,8 @@ import { Match, Option } from 'effect'
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
 import type { ChannelStatus, ChannelSummary } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { Lifecycle, type Model, type Opened } from './model'
+import { type DomChannelModel, Lifecycle, type Opened } from './model'
+import { symbolOf } from './update'
 
 const OPENING_STATUS: ChannelStatus = { label: 'opening', tone: 'Warning' }
 
@@ -23,25 +24,25 @@ const openedStatus = (channelState: Opened['channelState']): ChannelStatus =>
 type LifecycleSummary = Pick<ChannelSummary, 'maybeStatus' | 'maybeChannelId' | 'parameters'>
 
 /** The facts of the card header, for every state of the channel. */
-export const summarize = (model: Model): ChannelSummary => ({
-  subtitle: `DOM · ${model.config.symbol === '' ? '—' : model.config.symbol}`,
-  ...Lifecycle.match<LifecycleSummary>(model.lifecycle, {
-    Opening: () => ({
+export const summarize = (model: DomChannelModel): ChannelSummary => ({
+  subtitle: `DOM · ${symbolOf(model.maybeConfig)}`,
+  ...Lifecycle.match(model.lifecycle, {
+    Opening: (): LifecycleSummary => ({
       maybeStatus: Option.some(OPENING_STATUS),
       maybeChannelId: Option.none(),
       parameters: {},
     }),
-    Opened: ({ channelState, protocolChannelId, parameters }) => ({
+    Opened: ({ channelState, protocolChannelId, parameters }): LifecycleSummary => ({
       maybeStatus: Option.some(openedStatus(channelState)),
       maybeChannelId: Option.some(protocolChannelId),
       parameters,
     }),
-    FailedToOpen: () => ({
+    FailedToOpen: (): LifecycleSummary => ({
       maybeStatus: Option.some({ label: 'failed', tone: 'Danger' }),
       maybeChannelId: Option.none(),
       parameters: {},
     }),
-    Closed: ({ maybeProtocolChannelId }) => ({
+    Closed: ({ maybeProtocolChannelId }): LifecycleSummary => ({
       maybeStatus: Option.some(CLOSED_STATUS),
       maybeChannelId: maybeProtocolChannelId,
       parameters: {},

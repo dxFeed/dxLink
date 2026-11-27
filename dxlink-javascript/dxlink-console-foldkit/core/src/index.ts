@@ -1,24 +1,39 @@
 /**
  * Public surface of the console core.
  *
- * Three groups: the console a host embeds, the channel-plugin contract, and the host API a
+ * Three groups: the console a host mounts, the channel-plugin contract, and the host API a
  * plugin builds on. Everything else in this package is internal — if a channel package needs
  * something that is not here, that is a boundary decision, not an import to reach for.
  */
 export { makeConsole } from './console'
-export { Message } from './message'
-export { Model } from './model'
+export { ConsoleProps } from './model'
 
 // The channel-plugin contract.
-export { defineChannelPlugin } from './channel/plugin'
+export {
+  ChannelProps,
+  ChannelRequestEvents,
+  defineChannelPlugin,
+  makeChannelConfig,
+} from './channel/plugin'
 export type {
+  ChannelComponent,
+  ChannelConfigCodec,
   ChannelConnect,
   ChannelPlugin,
+  ChannelRequestComponent,
   ChannelStatus,
   ChannelSummary,
-  RegisteredChannelPlugin,
   Tone,
 } from './channel/plugin'
+export { channelLive } from './channel/live'
+export {
+  ChannelCard,
+  closeChannelCard,
+  isChannelCardOpen,
+  openChannelCard,
+  toggleChannelCard,
+  withChannelErrorList,
+} from './channel/card'
 
 // The host API a plugin reaches the connection and its own live channels through.
 export { DxLinkClient } from './client'

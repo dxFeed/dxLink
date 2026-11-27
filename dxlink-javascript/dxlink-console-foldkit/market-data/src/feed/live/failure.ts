@@ -9,7 +9,7 @@ export const describe = (error: unknown): string =>
 export const attempt = <A>(act: () => A): Effect.Effect<A, string> =>
   Effect.try({ try: act, catch: describe })
 
-/** Turn a failure reason into a `Failed*` Message, stamped with the time it was observed at. */
+/** Turn a failure reason into a `Failed*` message, stamped with the time it was observed at. */
 export const reportFailure =
   <Failed>(toMessage: (error: ReportedError) => Failed) =>
   (reason: string): Effect.Effect<Failed> =>

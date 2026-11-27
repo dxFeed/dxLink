@@ -1,47 +1,52 @@
-import { Command, click, expect, given, keydown, label, role, scene, type } from 'foldkit/scene'
-import { describe, test } from 'vitest'
+import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { RadioGroup } from '@effect/ui-kit'
+import { describe, it } from '@effect/vitest'
+import { Effect } from 'effect'
 
-import { RadioGroup } from '@foldkit/ui'
+import { ChannelRequestEvents } from '@dxfeed/dxlink-console-foldkit-core'
 
-import { init, update } from './update'
-import { view } from './view'
+import { FeedRequest } from './component'
+import { FeedConfigCodec } from './model'
 
-const resolveFocusOption = Command.resolve(
-  RadioGroup.FocusOption,
-  RadioGroup.Message.CompletedFocusOption()
-)
+const feedSection = HtmlLocator.role('button', { name: 'Feed' })
 
 describe('request view', () => {
-  test('chooses the view to open and takes the optional feed parameters', () => {
-    scene(
-      { update, view },
-      given(init().model),
-      expect(role('radio', { name: 'Subscriptions', checked: true })).toExist(),
-      click(role('radio', { name: 'Candle chart' })),
-      resolveFocusOption,
-      expect(role('radio', { name: 'Candle chart', checked: true })).toExist(),
-      expect(role('radio', { name: 'Subscriptions', checked: false })).toExist(),
-      expect(role('button', { name: 'Feed', expanded: false })).toExist(),
-      click(role('button', { name: 'Feed' })),
-      expect(role('button', { name: 'Feed', expanded: true })).toExist(),
-      type(label('Feed qualification'), 'delayed'),
-      expect(label('Feed qualification')).toHaveValue('delayed'),
-      type(label('Feed space'), 'us'),
-      expect(label('Feed space')).toHaveValue('us')
-    )
-  })
+  it.effect('chooses the view to open and takes the optional feed parameters', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(FeedRequest, {})
+      s.expect(HtmlLocator.role('radio', { name: 'Subscriptions', checked: true }))
+        .toExist()
+        .childEmit(RadioGroup, 'view', { _tag: 'Picked', value: 'Chart' })
+        .expect(HtmlLocator.role('radio', { name: 'Candle chart', checked: true }))
+        .toExist()
+        .expect(HtmlLocator.role('radio', { name: 'Subscriptions', checked: false }))
+        .toExist()
+        .expect(feedSection)
+        .toHaveAttribute('aria-expanded', 'false')
+        .click(feedSection)
+        .expect(feedSection)
+        .toHaveAttribute('aria-expanded', 'true')
+        .type(HtmlLocator.label('Feed qualification'), 'delayed')
+        .expect(HtmlLocator.label('Feed qualification'))
+        .toHaveValue('delayed')
+        .type(HtmlLocator.label('Feed space'), 'us')
+        .expect(HtmlLocator.label('Feed space'))
+        .toHaveValue('us')
+        .click(HtmlLocator.role('button', { name: 'Open channel' }))
+        .emitted(
+          ChannelRequestEvents.RequestedOpen({
+            config: FeedConfigCodec.encode({ view: 'Chart', feed: 'delayed', space: 'us' }),
+          })
+        )
+    })
+  )
 
-  test('the arrow keys move the choice of view along the options', () => {
-    scene(
-      { update, view },
-      given(init().model),
-      keydown(role('radio', { name: 'Subscriptions' }), 'ArrowRight'),
-      Command.expectExact(RadioGroup.FocusOption({ id: 'feed-request-view', index: 1 })),
-      resolveFocusOption,
-      expect(role('radio', { name: 'Candle chart', checked: true })).toExist(),
-      keydown(role('radio', { name: 'Candle chart' }), 'ArrowLeft'),
-      resolveFocusOption,
-      expect(role('radio', { name: 'Subscriptions', checked: true })).toExist()
-    )
-  })
+  it.effect('cancelling asks the console to close the dialog', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(FeedRequest, {})
+      s.click(HtmlLocator.role('button', { name: 'Cancel' })).emitted(
+        ChannelRequestEvents.RequestedCancel()
+      )
+    })
+  )
 })

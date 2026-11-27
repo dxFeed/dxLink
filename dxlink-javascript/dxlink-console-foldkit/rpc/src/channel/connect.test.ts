@@ -5,11 +5,10 @@ import { type CallEvent, unknownFailure } from '../call'
 import type { Config } from '../request'
 import { REGISTRY_NOT_RETAINED, RpcHandles } from '../service'
 import { loadRegistry, run } from '../testing.fixture'
-import { type CallTransport, makeConnect, toMessages } from './connect'
-import { Message } from './message'
-import { type Model, openingModel } from './model'
+import { type CallChannel, type CallTransport, makeConnect, toMessages } from './connect'
+import { RpcChannelMessage } from './message'
 
-const channel = (channelId: string, registryId: number): Model => {
+const channel = (channelId: string, registryId: number): CallChannel => {
   const config: Config = {
     registryId,
     serviceName: 'demo.v1.OrderService',
@@ -23,7 +22,7 @@ const channel = (channelId: string, registryId: number): Model => {
     requestTemplate: '{}',
   }
 
-  return openingModel({ channelId, config })
+  return { channelId, config }
 }
 
 /**
@@ -77,7 +76,7 @@ const settle = Effect.sleep('250 millis')
 describe('connect', () => {
   test('files the call while the scope is open, and stops and removes it when the scope closes', async () => {
     const { transport, log } = makeTransport()
-    const messages: Array<Message> = []
+    const messages: Array<RpcChannelMessage> = []
 
     const result = await run(
       Effect.gen(function* () {
@@ -121,7 +120,7 @@ describe('connect', () => {
     'releases the call after its final batch: %s',
     async (tag) => {
       const { transport, report, log } = makeTransport()
-      const messages: Array<Message> = []
+      const messages: Array<RpcChannelMessage> = []
       await run(
         Effect.scoped(
           Effect.gen(function* () {
@@ -180,7 +179,7 @@ describe('connect', () => {
 
   test('a registry that is not retained is reported as a failed open, and no call is started', async () => {
     const { transport, log } = makeTransport()
-    const messages: Array<Message> = []
+    const messages: Array<RpcChannelMessage> = []
 
     const filed = await run(
       Effect.gen(function* () {
@@ -207,14 +206,14 @@ describe('connect', () => {
   test('a call that cannot be started is reported as a failed open, and nothing is filed', async () => {
     const refusing = makeTransport({ startThrows: true })
     const disconnected = makeTransport({ isConnected: false })
-    const messages: Array<Message> = []
+    const messages: Array<RpcChannelMessage> = []
 
     const filed = await run(
       Effect.gen(function* () {
         const handles = yield* RpcHandles
         const registryId = yield* loadRegistry
         const scope = yield* Scope.make()
-        const emit = (message: Message) => {
+        const emit = (message: RpcChannelMessage) => {
           messages.push(message)
         }
 
@@ -240,7 +239,7 @@ describe('connect', () => {
 
   test('what the call reports is emitted in windows, and nothing is emitted once the scope closed', async () => {
     const { transport, report } = makeTransport()
-    const messages: Array<Message> = []
+    const messages: Array<RpcChannelMessage> = []
 
     await run(
       Effect.gen(function* () {
@@ -289,15 +288,15 @@ describe('toMessages', () => {
         '10:02'
       )
     ).toEqual([
-      Message.ReceivedResponses({
+      RpcChannelMessage.ReceivedResponses({
         responses: [
           { time: '10:02', json: 'a' },
           { time: '10:02', json: 'b' },
         ],
       }),
-      Message.FailedCall({ error: { type: 'TIMEOUT', message: 'late', time: '10:02' } }),
-      Message.ReceivedResponses({ responses: [{ time: '10:02', json: 'c' }] }),
-      Message.EndedCall(),
+      RpcChannelMessage.FailedCall({ error: { type: 'TIMEOUT', message: 'late', time: '10:02' } }),
+      RpcChannelMessage.ReceivedResponses({ responses: [{ time: '10:02', json: 'c' }] }),
+      RpcChannelMessage.EndedCall(),
     ])
   })
 })

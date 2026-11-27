@@ -1,35 +1,35 @@
 import { Schema } from 'effect'
 
-import { RadioGroup } from '@foldkit/ui'
+import { makeChannelConfig } from '@dxfeed/dxlink-console-foldkit-core'
 
 import { Feed } from '../domain'
-
-const REQUEST_KIND = 'FeedRequest'
 
 /**
  * FEED channel-request parameters — the values entered in the request form. Kept between
  * dialog opens so several channels of the same kind are quick to open.
  */
-export const Model = Schema.Struct({
-  kind: Schema.Literal(REQUEST_KIND),
+export const FeedRequestModel = Schema.Struct({
   view: Feed.FeedView,
-  /** Keyboard-focus state of the control that chooses `view`. */
-  viewRadioGroup: RadioGroup.Model,
   feed: Schema.String,
   space: Schema.String,
   /** Whether the section holding the optional feed parameters is expanded. */
   isFeedSectionOpen: Schema.Boolean,
 })
-export type Model = typeof Model.Type
+export type FeedRequestModel = typeof FeedRequestModel.Type
 
-export const initialModel = (): Model => ({
-  kind: REQUEST_KIND,
+export const initialFeedRequestModel = (): FeedRequestModel => ({
   view: 'Subscriptions',
-  viewRadioGroup: RadioGroup.init({ id: 'feed-request-view' }),
   feed: '',
   space: '',
   isFeedSectionOpen: false,
 })
 
-/** The control that chooses which view the channel opens with. */
-export const ViewRadioGroup = RadioGroup.create<Feed.FeedView>()
+/** How a FEED config crosses from the request to the channel. */
+export const FeedConfigCodec = makeChannelConfig(Feed.FeedConfig)
+
+/** The config the form describes. Every request can open a channel, so there always is one. */
+export const toConfig = (model: FeedRequestModel): Feed.FeedConfig => ({
+  view: model.view,
+  feed: model.feed.trim(),
+  space: model.space.trim(),
+})

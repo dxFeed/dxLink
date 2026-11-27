@@ -1,6 +1,7 @@
-import { Schema } from 'effect'
-import { CustomElement } from 'foldkit'
 import { type Chart, createChart } from '@devexperts/dxcharts-lite'
+import { Html } from '@effect/ui/html'
+import { Schema } from 'effect'
+
 import { Candle } from '../../domain/candles'
 import { describe } from '../../live/failure'
 
@@ -8,7 +9,11 @@ const Series = Schema.Struct({ generation: Schema.Finite, candles: Schema.Array(
 type Series = typeof Series.Type
 const ChartFailure = Schema.Struct({ generation: Schema.Finite, reason: Schema.String })
 
-export const CandleChart = CustomElement.define({
+/**
+ * The candle chart element: it draws `series` with dxcharts-lite, and reports a series it could
+ * not draw as `chart-failure`. Importing this module registers the element.
+ */
+export const CandleChart = Html.customElement({
   tag: 'dxlink-candle-chart',
   properties: { series: Series },
   events: { 'chart-failure': ChartFailure },
@@ -172,7 +177,8 @@ if (typeof customElements !== 'undefined' && !customElements.get(CandleChart.tag
           }
           this.chart.setData({ candles: this.current.candles.map(toChartCandle) })
         } catch (cause) {
-          // NOTE: initial connection can precede Foldkit installing the event handler.
+          // NOTE: the first draw runs as the element connects, which can precede the view
+          // listening for `chart-failure`, so the failure is reported a microtask later.
           const series = this.current
           queueMicrotask(() => {
             if (this.isConnected && this.current === series) {

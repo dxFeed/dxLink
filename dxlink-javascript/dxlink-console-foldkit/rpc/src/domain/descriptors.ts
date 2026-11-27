@@ -1,6 +1,5 @@
 import { Array, Data, Effect, Option, Order, Predicate, pipe } from 'effect'
-import { HttpClient, HttpClientRequest } from 'effect/http'
-import { Http } from 'foldkit'
+import { FetchHttpClient, HttpClient, HttpClientRequest } from 'effect/http'
 
 import {
   type DescField,
@@ -197,7 +196,7 @@ export const fetchDescriptorSet = (url: string): Effect.Effect<FileRegistry, Des
     )
 
     return yield* decodeRegistry(new Uint8Array(buffer))
-  }).pipe(Effect.provide(Http.layer))
+  }).pipe(Effect.provide(FetchHttpClient.layer))
 
 /** Every service in a registry, ordered by fully qualified name. */
 export const listServices = (registry: FileRegistry): ReadonlyArray<DescService> =>

@@ -1,30 +1,10 @@
-import { Option } from 'effect'
-import {
-  Command,
-  Subscription,
-  click,
-  expect,
-  given,
-  label,
-  role,
-  scene,
-  text,
-  type,
-  within,
-} from 'foldkit/scene'
-import { describe, test } from 'vitest'
+import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { Locator } from '@effect/ui/testing'
+import { describe, it } from '@effect/vitest'
+import { Effect, Option } from 'effect'
 
-import type { Config } from '../request'
-import {
-  Message,
-  type Model,
-  SendRequest,
-  ValidateSendRequest,
-  close,
-  init,
-  update,
-  view,
-} from './index'
+import { type Config, RpcConfigCodec } from '../request/model'
+import { RpcChannelMessage, RpcChannelNoDeps, SendRequest, ValidateSendRequest } from './index'
 
 const unaryConfig: Config = {
   registryId: 1,
@@ -47,193 +27,244 @@ const bidiConfig: Config = {
   isBidirectional: true,
 }
 
+const unaryProps = { channelId: '7', config: RpcConfigCodec.encode(unaryConfig) }
+const bidiProps = { channelId: '8', config: RpcConfigCodec.encode(bidiConfig) }
+
+const UNARY_LIVE = 'live:"7"'
+const BIDI_LIVE = 'live:"8"'
+
 const at = (json: string) => ({ time: '10:00:00', json })
 
-const opened = Message.SucceededOpenCall({ sent: at('{"symbol":"AAPL"}') })
+const opened = RpcChannelMessage.SucceededOpenCall({ sent: at('{"symbol":"AAPL"}') })
 
-const openingUnary = init({ channelId: '7', config: unaryConfig }).model
-const openUnary = update(openingUnary, opened).model
+const sent = HtmlLocator.role('group', { name: 'Sent' })
+const received = HtmlLocator.role('group', { name: 'Received' })
+const sendBox = HtmlLocator.label('Send another request')
+const sendButton = HtmlLocator.role('button', { name: 'Send' })
 
-const openingBidi = init({ channelId: '8', config: bidiConfig }).model
+/** An open unary call. */
+const openUnaryScene = Effect.gen(function* () {
+  const s = yield* HtmlScene.make(RpcChannelNoDeps, unaryProps)
+
+  return s.subscription(UNARY_LIVE, opened)
+})
 
 /** A bidirectional call that is open and whose next request passed its check. */
-const openBidi: Model = (() => {
-  const active = update(openingBidi, opened).model
+const openBidiScene = Effect.gen(function* () {
+  const s = yield* HtmlScene.make(RpcChannelNoDeps, bidiProps)
 
-  return update(
-    active,
-    Message.SucceededValidateSendRequest({ json: active.sendJson, maybeError: Option.none() })
-  ).model
-})()
-
-const sent = role('group', { name: 'Sent' })
-const received = role('group', { name: 'Received' })
+  return s.subscription(BIDI_LIVE, opened).resolve(
+    ValidateSendRequest,
+    RpcChannelMessage.SucceededValidateSendRequest({
+      json: bidiConfig.requestTemplate,
+      maybeError: Option.none(),
+    })
+  )
+})
 
 describe('a unary call', () => {
-  test('shows what it calls and waits while it opens', () => {
-    scene(
-      { update, view },
-      given(openingUnary),
-      expect(text('REQUEST_RESPONSE')).toExist(),
-      expect(text('in: demo.v1.Order')).toExist(),
-      expect(text('out: demo.v1.Ack')).toExist(),
-      expect(within(sent, text('0'))).toExist(),
-      expect(text('Nothing sent yet.')).toExist(),
-      expect(within(received, text('0'))).toExist(),
-      expect(text('Waiting for the first response…')).toExist()
-    )
-  })
+  it.effect('shows what it calls and waits while it opens', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(RpcChannelNoDeps, unaryProps)
+      s.expect(Locator.text('RPC #7'))
+        .toExist()
+        .expect(Locator.text('demo.v1.OrderService · Issue'))
+        .toExist()
+        .expect(Locator.text('waiting'))
+        .toExist()
+        .expect(Locator.text('REQUEST_RESPONSE'))
+        .toExist()
+        .expect(Locator.text('in: demo.v1.Order'))
+        .toExist()
+        .expect(Locator.text('out: demo.v1.Ack'))
+        .toExist()
+        .expect(Locator.inside(sent, Locator.text('0')))
+        .toExist()
+        .expect(Locator.text('Nothing sent yet.'))
+        .toExist()
+        .expect(Locator.inside(received, Locator.text('0')))
+        .toExist()
+        .expect(Locator.text('Waiting for the first response…'))
+        .toExist()
+    })
+  )
 
-  test('counts the request it sent and the response it received', () => {
-    scene(
-      { update, view },
-      given(openUnary),
-      expect(within(sent, text('1'))).toExist(),
-      expect(within(sent, text('{"symbol":"AAPL"}'))).toExist(),
-      expect(within(received, text('0'))).toExist(),
-      Subscription.emit(Message.ReceivedResponses({ responses: [at('{"id":"42"}')] })),
-      Subscription.emit(Message.EndedCall()),
-      expect(within(sent, text('1'))).toExist(),
-      expect(within(received, text('1'))).toExist(),
-      expect(within(received, text('{"id":"42"}'))).toExist(),
-      expect(text('Waiting for the first response…')).toBeAbsent()
-    )
-  })
+  it.effect('counts the request it sent and the response it received', () =>
+    Effect.gen(function* () {
+      const s = yield* openUnaryScene
+      s.expect(Locator.inside(sent, Locator.text('1')))
+        .toExist()
+        .expect(Locator.inside(sent, Locator.text('{"symbol":"AAPL"}')))
+        .toExist()
+        .expect(Locator.inside(received, Locator.text('0')))
+        .toExist()
+        .subscription(
+          UNARY_LIVE,
+          RpcChannelMessage.ReceivedResponses({ responses: [at('{"id":"42"}')] })
+        )
+        .subscription(UNARY_LIVE, RpcChannelMessage.EndedCall())
+        .expect(Locator.inside(sent, Locator.text('1')))
+        .toExist()
+        .expect(Locator.inside(received, Locator.text('1')))
+        .toExist()
+        .expect(Locator.inside(received, Locator.text('{"id":"42"}')))
+        .toExist()
+        .expect(Locator.text('Waiting for the first response…'))
+        .toBeAbsent()
+        .expect(Locator.text('completed'))
+        .toExist()
+    })
+  )
 
-  test('a call the server ends without a response says so', () => {
-    scene(
-      { update, view },
-      given(openUnary),
-      Subscription.emit(Message.EndedCall()),
-      expect(text('The server closed the channel without a response.')).toExist()
-    )
-  })
+  it.effect('a call the server ends without a response says so', () =>
+    Effect.gen(function* () {
+      const s = yield* openUnaryScene
+      s.subscription(UNARY_LIVE, RpcChannelMessage.EndedCall())
+        .expect(Locator.text('The server closed the channel without a response.'))
+        .toExist()
+    })
+  )
 
-  test('a failed call stops waiting for a response', () => {
-    scene(
-      { update, view },
-      given(openUnary),
-      Subscription.emit(
-        Message.FailedCall({ error: { type: 'TIMEOUT', message: 'late', time: '10:01:00' } })
-      ),
-      expect(text('The call failed without a response.')).toExist(),
-      expect(text('Waiting for the first response…')).toBeAbsent(),
-      expect(within(sent, text('1'))).toExist()
-    )
-  })
+  it.effect('a failed call stops waiting for a response', () =>
+    Effect.gen(function* () {
+      const s = yield* openUnaryScene
+      s.subscription(
+        UNARY_LIVE,
+        RpcChannelMessage.FailedCall({
+          error: { type: 'TIMEOUT', message: 'late', time: '10:01:00' },
+        })
+      )
+        .expect(Locator.text('The call failed without a response.'))
+        .toExist()
+        .expect(Locator.text('Waiting for the first response…'))
+        .toBeAbsent()
+        .expect(Locator.inside(sent, Locator.text('1')))
+        .toExist()
+        .expect(Locator.text('failed'))
+        .toExist()
+    })
+  )
 
-  test('has no way to send another request', () => {
-    scene(
-      { update, view },
-      given(openUnary),
-      expect(label('Send another request')).toBeAbsent(),
-      expect(role('button', { name: 'Send' })).toBeAbsent()
-    )
-  })
+  it.effect('has no way to send another request', () =>
+    Effect.gen(function* () {
+      const s = yield* openUnaryScene
+      s.expect(sendBox).toBeAbsent().expect(sendButton).toBeAbsent()
+    })
+  )
 })
 
 describe('a bidirectional call', () => {
-  test('offers to send another request once its draft passed the check', () => {
-    scene(
-      { update, view },
-      given(openBidi),
-      expect(label('Send another request')).toHaveValue('{"symbol":""}'),
-      expect(label('Send another request')).toBeEnabled(),
-      click(role('button', { name: 'Send' })),
-      Command.expectExact(SendRequest({ channelId: '8', json: '{"symbol":""}' })),
-      Command.resolve(SendRequest, Message.SucceededSendRequest({ sent: at('{"symbol":""}') })),
-      expect(within(sent, text('2'))).toExist()
-    )
-  })
+  it.effect('offers to send another request once its draft passed the check', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiScene
+      s.expect(sendBox)
+        .toHaveValue('{"symbol":""}')
+        .expect(sendBox)
+        .toBeDisabled(false)
+        .click(sendButton)
+        .expectExact(SendRequest.make({ channelId: '8', json: '{"symbol":""}' }))
+        .resolve(SendRequest, RpcChannelMessage.SucceededSendRequest({ sent: at('{"symbol":""}') }))
+        .expect(Locator.inside(sent, Locator.text('2')))
+        .toExist()
+    })
+  )
 
-  test('a draft that fails its check is shown with its error and cannot be sent', () => {
-    scene(
-      { update, view },
-      given(openBidi),
-      type(label('Send another request'), '{"smybol":""}'),
-      Command.expectExact(ValidateSendRequest({ channelId: '8', json: '{"smybol":""}' })),
-      expect(role('button', { name: 'Send' })).toBeDisabled(),
-      Command.resolve(
-        ValidateSendRequest,
-        Message.SucceededValidateSendRequest({
-          json: '{"smybol":""}',
-          maybeError: Option.some('key "smybol" is unknown'),
+  it.effect('a draft that fails its check is shown with its error and cannot be sent', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiScene
+      s.type(sendBox, '{"smybol":""}')
+        .expectExact(ValidateSendRequest.make({ channelId: '8', json: '{"smybol":""}' }))
+        .expect(sendButton)
+        .toBeDisabled()
+        .resolve(
+          ValidateSendRequest,
+          RpcChannelMessage.SucceededValidateSendRequest({
+            json: '{"smybol":""}',
+            maybeError: Option.some('key "smybol" is unknown'),
+          })
+        )
+        .expect(HtmlLocator.role('alert'))
+        .toHaveText('key "smybol" is unknown')
+        .expect(sendButton)
+        .toBeDisabled()
+    })
+  )
+
+  it.effect('a draft can be written while the call opens but not sent', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(RpcChannelNoDeps, bidiProps)
+      s.type(sendBox, '{"symbol":"MSFT"}')
+        .expectNone()
+        .expect(sendBox)
+        .toHaveValue('{"symbol":"MSFT"}')
+        .expect(sendButton)
+        .toBeDisabled()
+    })
+  )
+
+  it.effect('sending is disabled once the call completed', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiScene
+      s.expect(sendButton)
+        .toBeDisabled(false)
+        .subscription(BIDI_LIVE, RpcChannelMessage.EndedCall())
+        .expect(sendBox)
+        .toBeDisabled()
+        .expect(sendButton)
+        .toBeDisabled()
+    })
+  )
+
+  it.effect('sending is disabled once the call failed', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiScene
+      s.subscription(
+        BIDI_LIVE,
+        RpcChannelMessage.FailedCall({
+          error: { type: 'BAD_ACTION', message: 'no', time: '10:02:00' },
         })
-      ),
-      expect(role('alert')).toHaveText('key "smybol" is unknown'),
-      expect(role('button', { name: 'Send' })).toBeDisabled()
-    )
-  })
-
-  test('a draft can be written while the call opens but not sent', () => {
-    scene(
-      { update, view },
-      given(openingBidi),
-      type(label('Send another request'), '{"symbol":"MSFT"}'),
-      Command.expectNone(),
-      expect(label('Send another request')).toHaveValue('{"symbol":"MSFT"}'),
-      expect(role('button', { name: 'Send' })).toBeDisabled()
-    )
-  })
-
-  test('sending is disabled once the call completed', () => {
-    scene(
-      { update, view },
-      given(openBidi),
-      expect(role('button', { name: 'Send' })).toBeEnabled(),
-      Subscription.emit(Message.EndedCall()),
-      expect(label('Send another request')).toBeDisabled(),
-      expect(role('button', { name: 'Send' })).toBeDisabled()
-    )
-  })
-
-  test('sending is disabled once the call failed', () => {
-    scene(
-      { update, view },
-      given(openBidi),
-      Subscription.emit(
-        Message.FailedCall({ error: { type: 'BAD_ACTION', message: 'no', time: '10:02:00' } })
-      ),
-      expect(label('Send another request')).toBeDisabled(),
-      expect(role('button', { name: 'Send' })).toBeDisabled()
-    )
-  })
+      )
+        .expect(sendBox)
+        .toBeDisabled()
+        .expect(sendButton)
+        .toBeDisabled()
+    })
+  )
 })
 
 describe('a closed channel', () => {
-  const closedBidi = close(
-    update(openBidi, Message.ReceivedResponses({ responses: [at('{"id":"1"}')] })).model
+  it.effect('stays as a closed record with nothing to send', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiScene
+      s.subscription(
+        BIDI_LIVE,
+        RpcChannelMessage.ReceivedResponses({ responses: [at('{"id":"1"}')] })
+      )
+        .click(HtmlLocator.role('button', { name: 'Close channel' }))
+        .expect(Locator.text('RPC #8'))
+        .toExist()
+        .expect(Locator.text('closed'))
+        .toExist()
+        .expect(sendBox)
+        .toBeAbsent()
+        .expect(sendButton)
+        .toBeAbsent()
+        .expect(HtmlLocator.role('button', { name: 'Close channel' }))
+        .toBeAbsent()
+    })
   )
 
-  test('says it is closed, keeps what was exchanged and offers nothing to send', () => {
-    scene(
-      { update, view },
-      given(closedBidi),
-      expect(role('note')).toHaveText('The channel is closed.'),
-      expect(label('Send another request')).toBeAbsent(),
-      expect(role('button', { name: 'Send' })).toBeAbsent(),
-      expect(within(sent, text('1'))).toExist(),
-      expect(within(received, text('{"id":"1"}'))).toExist()
-    )
-  })
-
-  test('a response that arrives afterwards is not shown', () => {
-    scene(
-      { update, view },
-      given(closedBidi),
-      Subscription.emit(Message.ReceivedResponses({ responses: [at('{"id":"2"}')] })),
-      Subscription.emit(Message.EndedCall()),
-      expect(within(received, text('1'))).toExist(),
-      expect(text('{"id":"2"}')).toBeAbsent(),
-      expect(role('note')).toHaveText('The channel is closed.')
-    )
-  })
-
-  test('a channel closed before any response says so', () => {
-    scene(
-      { update, view },
-      given(close(openUnary)),
-      expect(text('The channel was closed without a response.')).toExist()
-    )
-  })
+  it.effect('a card can be collapsed and expanded again', () =>
+    Effect.gen(function* () {
+      const s = yield* openUnaryScene
+      s.click(HtmlLocator.role('button', { name: 'Collapse' }))
+        .expect(HtmlLocator.role('button', { name: 'Expand' }))
+        .toExist()
+        .click(HtmlLocator.role('button', { name: 'Expand' }))
+        .expect(Locator.text('Nothing sent yet.'))
+        .toBeAbsent()
+        .expect(Locator.inside(sent, Locator.text('1')))
+        .toExist()
+    })
+  )
 })

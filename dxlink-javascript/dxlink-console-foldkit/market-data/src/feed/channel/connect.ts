@@ -29,9 +29,9 @@ import {
 
 import { Candles, Feed } from '../domain'
 import { attempt } from '../live/failure'
-import { type FeedHandle, FeedLive } from '../live/service'
-import { Message } from './message'
-import { type AppliedConfig, type Model, View } from './model'
+import { type FeedHandle, FeedHandles } from '../live/service'
+import { FeedChannelMessage } from './message'
+import { type AppliedConfig, type FeedChannelModel, View } from './model'
 
 /** How long incoming signals are gathered before they become Messages: about ten a second. */
 const FLUSH_INTERVAL = Duration.millis(100)
@@ -92,23 +92,27 @@ export const toAppliedConfig = (config: AppliedFeedConfig): AppliedConfig => ({
   eventFields: config.eventFields,
 })
 
-const toMessage = (signal: FeedSignal): Effect.Effect<Message> =>
+const toMessage = (signal: FeedSignal): Effect.Effect<FeedChannelMessage> =>
   Match.value(signal).pipe(
-    Match.withReturnType<Effect.Effect<Message>>(),
+    Match.withReturnType<Effect.Effect<FeedChannelMessage>>(),
     Match.tag('Events', ({ events }) =>
-      Effect.succeed(Message.ReceivedEvents({ events: Array.map(events, Feed.toFeedEvent) }))
+      Effect.succeed(
+        FeedChannelMessage.ReceivedEvents({ events: Array.map(events, Feed.toFeedEvent) })
+      )
     ),
     Match.tag('Config', ({ config }) =>
-      Effect.succeed(Message.ChangedAppliedConfig({ applied: toAppliedConfig(config) }))
+      Effect.succeed(FeedChannelMessage.ChangedAppliedConfig({ applied: toAppliedConfig(config) }))
     ),
     Match.tag('State', ({ state }) =>
-      Effect.succeed(Message.ChangedChannelState({ channelState: state }))
+      Effect.succeed(FeedChannelMessage.ChangedChannelState({ channelState: state }))
     ),
     Match.tag('Error', ({ type, message }) =>
-      Effect.map(reportError({ type, message }), (error) => Message.ReportedChannelError({ error }))
+      Effect.map(reportError({ type, message }), (error) =>
+        FeedChannelMessage.ReportedChannelError({ error })
+      )
     ),
     Match.tag('Candles', ({ generation, candles }) =>
-      Effect.succeed(Message.ReceivedCandles({ generation, candles }))
+      Effect.succeed(FeedChannelMessage.ReceivedCandles({ generation, candles }))
     ),
     Match.exhaustive
   )
@@ -120,7 +124,7 @@ const toMessage = (signal: FeedSignal): Effect.Effect<Message> =>
  */
 const pump = (
   signals: Queue.Dequeue<FeedSignal>,
-  emit: (message: Message) => void
+  emit: (message: FeedChannelMessage) => void
 ): Effect.Effect<void> =>
   Stream.fromQueue(signals).pipe(
     Stream.takeUntil(
@@ -149,7 +153,7 @@ const feedOptions = (feed: string, space: string) => ({
 })
 
 const opened = (channel: DXLinkChannel) =>
-  Message.SucceededOpenChannel({
+  FeedChannelMessage.SucceededOpenChannel({
     channelState: channel.getState(),
     protocolChannelId: channel.id,
     parameters: describeChannelParameters(channel.parameters),
@@ -177,7 +181,7 @@ export const acquireWired = <Live, Wired>(
 /** A channel that is open and listened to: its handle, and the Message that says it opened. */
 type OpenedHandle = Readonly<{
   handle: FeedHandle
-  message: typeof Message.SucceededOpenChannel.Type
+  message: Extract<FeedChannelMessage, { _tag: 'SucceededOpenChannel' }>
 }>
 
 type Offer = (signal: FeedSignal) => void
@@ -191,7 +195,7 @@ const offerError =
 /** Open an AUTO-contract feed, which accepts all three subscription shapes. */
 const openFeed = (
   client: DXLinkClient,
-  channel: Model,
+  channel: FeedChannelModel,
   offer: Offer
 ): Effect.Effect<OpenedHandle, string> =>
   acquireWired(
@@ -221,7 +225,7 @@ const openFeed = (
  */
 const openCandles = (
   client: DXLinkClient,
-  channel: Model,
+  channel: FeedChannelModel,
   offer: Offer
 ): Effect.Effect<OpenedHandle, string> =>
   acquireWired(
@@ -262,9 +266,9 @@ const closeHandle = (handle: FeedHandle): void => {
 const holdHandle = (
   channelId: string,
   open: Effect.Effect<OpenedHandle, string>
-): Effect.Effect<OpenedHandle, string, Scope.Scope | FeedLive> =>
+): Effect.Effect<OpenedHandle, string, Scope.Scope | FeedHandles> =>
   Effect.gen(function* () {
-    const handles = yield* FeedLive
+    const handles = yield* FeedHandles
 
     return yield* Effect.acquireRelease(
       Effect.tap(open, ({ handle }) => handles.put(channelId, handle)),
@@ -285,9 +289,9 @@ const holdHandle = (
 export const connectWith =
   <E, R>(acquireClient: Effect.Effect<DXLinkClient, E, R>) =>
   (
-    channel: Model,
-    emit: (message: Message) => void
-  ): Effect.Effect<void, never, Scope.Scope | FeedLive | R> =>
+    channel: FeedChannelModel,
+    emit: (message: FeedChannelMessage) => void
+  ): Effect.Effect<void, never, Scope.Scope | FeedHandles | R> =>
     Effect.gen(function* () {
       const signals = yield* Effect.acquireRelease(Queue.unbounded<FeedSignal>(), Queue.shutdown)
       const offer: Offer = (signal) => {
@@ -310,10 +314,10 @@ export const connectWith =
     }).pipe(
       Effect.catch((reason) =>
         Effect.map(reportError({ type: 'CONSOLE', message: reason }), (error) => {
-          emit(Message.FailedOpenChannel({ error }))
+          emit(FeedChannelMessage.FailedOpenChannel({ error }))
         })
       )
     )
 
 /** The live side of one FEED channel, on the client of the current session. */
-export const connect = connectWith(DxLinkClient.get)
+export const connect = connectWith(Effect.service(DxLinkClient))

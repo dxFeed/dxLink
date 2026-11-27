@@ -1,19 +1,9 @@
+import { UiSchema } from '@effect/ui'
 import { Schema } from 'effect'
-import { defineMessageUnion } from 'foldkit/message'
-
-import { Listbox } from '@foldkit/ui'
 
 import { Summary } from '../domain'
 
-/** A request text together with the method it was checked against. */
-export const checkedRequestFields = {
-  registryId: Schema.Finite,
-  serviceName: Schema.String,
-  methodName: Schema.String,
-  json: Schema.String,
-}
-
-export const Message = defineMessageUnion({
+export const RpcRequestMessage = UiSchema.TaggedEnum({
   UpdatedUrl: { value: Schema.String },
   ClickedLoadUrl: {},
   ClickedLoadFile: {},
@@ -24,18 +14,18 @@ export const Message = defineMessageUnion({
   },
   FailedLoadDescriptors: { source: Schema.String, reason: Schema.String },
   CancelledLoadDescriptorFile: {},
-  GotServiceListboxMessage: { message: Listbox.Message },
-  GotMethodListboxMessage: { message: Listbox.Message },
+  RequestedOpenServiceSelect: {},
+  RequestedCloseServiceSelect: {},
+  PickedServiceSelectChoice: { typeName: Schema.String },
+  RequestedOpenMethodSelect: {},
+  RequestedCloseMethodSelect: {},
+  PickedMethodSelectChoice: { localName: Schema.String },
   /** From the picker of the enum field of the request with this key. */
-  GotEnumListboxMessage: { fieldId: Schema.String, message: Listbox.Message },
+  RequestedOpenEnumSelect: { fieldId: Schema.String },
+  RequestedCloseEnumSelect: { fieldId: Schema.String },
+  PickedEnumSelectChoice: { fieldId: Schema.String, valueName: Schema.String },
   UpdatedRequestJson: { value: Schema.String },
-  SucceededValidateRequest: {
-    ...checkedRequestFields,
-    /** What is wrong with the request, or `None` when it fits the method's input message. */
-    maybeError: Schema.Option(Schema.String),
-  },
-  FailedValidateRequest: { ...checkedRequestFields, reason: Schema.String },
+  ClickedOpenChannel: {},
+  ClickedCancel: {},
 })
-export type Message = typeof Message.Type
-
-export const isMessage = Schema.is(Message)
+export type RpcRequestMessage = typeof RpcRequestMessage.Type

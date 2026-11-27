@@ -1,13 +1,14 @@
+import type { Html } from '@effect/ui/html'
 import { Array, Match, Option } from 'effect'
-import type { Html, HtmlBuilder } from 'foldkit/html'
 
 import { DXLinkConnectionState } from '@dxfeed/dxlink-api'
 
 import type { ChannelStatus } from '../channel/plugin'
-import * as Kit from '../kit'
-import { Message } from '../message'
-import { type ClientStatus, type Model, Session } from '../model'
-import { errorCenter } from './errorCenter'
+import type { ConsoleConfig } from '../domain/config'
+import { ErrorCenter } from '../kit/errorCenter'
+import { TextField } from '../kit/fields'
+import { Button, CARD_CLASS, Chip, DIVIDER_CLASS, MUTED_TEXT_CLASS } from '../kit/style'
+import { type ClientStatus, ConsoleMessage, type ConsoleModel, Session } from '../model'
 
 /** The connection as the panel shows it: no session reads the same as a closed socket. */
 const connectionOf = (session: Session): DXLinkConnectionState =>
@@ -38,176 +39,142 @@ const statusChip = (connection: DXLinkConnectionState): ChannelStatus =>
     Match.exhaustive
   )
 
-const infoLine = (label: string, value: string, h: HtmlBuilder<Message>): Html =>
-  h.div(
-    [h.Class(`text-xs leading-snug ${Kit.MUTED_TEXT_CLASS}`)],
-    [h.span([h.Class('font-semibold text-zinc-900 dark:text-zinc-100')], [label]), `: ${value}`]
-  )
+const infoLine = (h: Html.H<ConsoleMessage>, label: string, value: string) =>
+  h.div
+    .class(`text-xs leading-snug ${MUTED_TEXT_CLASS}`)
+    .children(
+      h.span.class('font-semibold text-zinc-900 dark:text-zinc-100').children(label),
+      `: ${value}`
+    )
 
 /**
  * Connection panel. The URL and keepalive fields are drafts seeded from the configuration
  * profile, which can also pin a field: a pinned field renders read-only rather than hidden,
  * since which endpoint you are talking to is worth seeing even when the deployment fixed it.
  */
-export const connectionPanel = (model: Model, h: HtmlBuilder<Message>): Html => {
+export const ConnectionPanel = (
+  h: Html.H<ConsoleMessage>,
+  model: ConsoleModel,
+  config: ConsoleConfig
+) => {
   const connection = connectionOf(model.session)
   const maybeDetails = Option.flatMap(maybeStatusOf(model.session), (status) => status.maybeDetails)
   const isConnected = connection === DXLinkConnectionState.CONNECTED
   const isConnecting = connection === DXLinkConnectionState.CONNECTING
   const isFrozen = isConnected || isConnecting
-  const isUrlPinned = Array.contains(model.config.locked, 'wsUrl')
-  const isKeepalivePinned = Array.contains(model.config.locked, 'keepalive')
+  const isUrlPinned = Array.contains(config.locked, 'wsUrl')
+  const isKeepalivePinned = Array.contains(config.locked, 'keepalive')
   const status = statusChip(connection)
 
-  return h.section(
-    [h.Class(Kit.CARD_CLASS), h.AriaLabel('Connection')],
-    [
-      h.div(
-        [h.Class('flex flex-col gap-4 p-4')],
-        [
-          h.div(
-            [h.Class('flex items-center justify-between gap-2')],
-            [h.h2([h.Class('font-bold')], ['Connection']), Kit.chip(status.label, status.tone, h)]
+  return h.section
+    .attr('aria-label', 'Connection')
+    .class(CARD_CLASS)
+    .children(
+      h.div.class('flex flex-col gap-4 p-4').children(
+        h.div
+          .class('flex items-center justify-between gap-2')
+          .children(
+            h.h2.class('font-bold').children('Connection'),
+            Chip(h, status.label, status.tone)
           ),
-          Kit.textField(
-            {
-              id: 'dxlink-ws-url',
-              label: 'WebSocket URL',
-              value: model.form.url,
-              onInput: (value) => Message.UpdatedConnectionField({ field: 'Url', value }),
-              isDisabled: isFrozen || isUrlPinned,
-              ...(isUrlPinned ? { helperText: 'Fixed by this deployment.' } : {}),
-            },
-            h
-          ),
-          h.div(
-            [h.Class('grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4')],
-            [
-              Kit.textField(
-                {
-                  id: 'dxlink-keepalive-interval',
-                  label: 'Keepalive interval, s',
-                  value: model.form.keepaliveInterval,
-                  onInput: (value) =>
-                    Message.UpdatedConnectionField({
-                      field: 'KeepaliveInterval',
-                      value,
-                    }),
-                  isDisabled: isFrozen || isKeepalivePinned,
-                },
-                h
-              ),
-              Kit.textField(
-                {
-                  id: 'dxlink-keepalive-timeout',
-                  label: 'Keepalive timeout, s',
-                  value: model.form.keepaliveTimeout,
-                  onInput: (value) =>
-                    Message.UpdatedConnectionField({
-                      field: 'KeepaliveTimeout',
-                      value,
-                    }),
-                  isDisabled: isFrozen || isKeepalivePinned,
-                },
-                h
-              ),
-              Kit.textField(
-                {
-                  id: 'dxlink-accept-keepalive',
-                  label: 'Accept keepalive, s',
-                  value: model.form.acceptKeepalive,
-                  onInput: (value) =>
-                    Message.UpdatedConnectionField({
-                      field: 'AcceptKeepalive',
-                      value,
-                    }),
-                  isDisabled: isFrozen || isKeepalivePinned,
-                },
-                h
-              ),
-              Kit.textField(
-                {
-                  id: 'dxlink-server-keepalive',
-                  label: 'Server keepalive, s',
-                  value: Option.match(
-                    Option.flatMap(maybeDetails, (details) => details.maybeServerKeepaliveTimeout),
-                    { onNone: () => '', onSome: globalThis.String }
-                  ),
-                  isDisabled: true,
-                },
-                h
-              ),
-            ]
-          ),
-        ]
+        TextField(h, {
+          id: 'dxlink-ws-url',
+          label: 'WebSocket URL',
+          value: model.form.url,
+          onInput: (value) => ConsoleMessage.UpdatedConnectionField({ field: 'Url', value }),
+          disabled: isFrozen || isUrlPinned,
+          ...(isUrlPinned ? { helperText: 'Fixed by this deployment.' } : {}),
+        }),
+        h.div.class('grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4').children(
+          TextField(h, {
+            id: 'dxlink-keepalive-interval',
+            label: 'Keepalive interval, s',
+            value: model.form.keepaliveInterval,
+            onInput: (value) =>
+              ConsoleMessage.UpdatedConnectionField({ field: 'KeepaliveInterval', value }),
+            disabled: isFrozen || isKeepalivePinned,
+          }),
+          TextField(h, {
+            id: 'dxlink-keepalive-timeout',
+            label: 'Keepalive timeout, s',
+            value: model.form.keepaliveTimeout,
+            onInput: (value) =>
+              ConsoleMessage.UpdatedConnectionField({ field: 'KeepaliveTimeout', value }),
+            disabled: isFrozen || isKeepalivePinned,
+          }),
+          TextField(h, {
+            id: 'dxlink-accept-keepalive',
+            label: 'Accept keepalive, s',
+            value: model.form.acceptKeepalive,
+            onInput: (value) =>
+              ConsoleMessage.UpdatedConnectionField({ field: 'AcceptKeepalive', value }),
+            disabled: isFrozen || isKeepalivePinned,
+          }),
+          TextField(h, {
+            id: 'dxlink-server-keepalive',
+            label: 'Server keepalive, s',
+            value: Option.match(
+              Option.flatMap(maybeDetails, (details) => details.maybeServerKeepaliveTimeout),
+              { onNone: () => '', onSome: globalThis.String }
+            ),
+            disabled: true,
+          })
+        )
       ),
-      h.div(
-        [h.Class(`flex flex-wrap items-center gap-x-4 gap-y-3 border-t p-4 ${Kit.DIVIDER_CLASS}`)],
-        [
-          h.div(
-            [h.Class('min-w-[200px] grow')],
+      h.div
+        .class(`flex flex-wrap items-center gap-x-4 gap-y-3 border-t p-4 ${DIVIDER_CLASS}`)
+        .children(
+          h.div.class('min-w-[200px] grow').children(
             isConnected
               ? [
                   infoLine(
+                    h,
                     'Client version',
                     Option.match(maybeDetails, {
                       onNone: () => '—',
                       onSome: (details) => details.clientVersion,
-                    }),
-                    h
+                    })
                   ),
                   infoLine(
+                    h,
                     'Server version',
                     Option.getOrElse(
                       Option.flatMap(maybeDetails, (details) => details.maybeServerVersion),
                       () => '—'
-                    ),
-                    h
+                    )
                   ),
                 ]
-              : []
+              : null
           ),
-          h.div(
-            [h.Class('flex items-center gap-2')],
-            [
-              errorCenter(
-                {
-                  popover: model.errorPopover,
-                  toPopoverMessage: (message) =>
-                    Message.GotConnectionErrorPopoverMessage({ message }),
-                  errors: model.errorLog.errors,
-                  onClear: Message.ClickedClearConnectionErrors(),
-                  scope: 'Connection',
-                  size: 'Medium',
-                },
-                h
+          h.div.class('flex items-center gap-2').children(
+            ErrorCenter(h, {
+              errors: model.errorLog.errors,
+              open: model.isErrorListOpen,
+              onRequestedOpen: ConsoleMessage.RequestedOpenConnectionErrors(),
+              onRequestedClose: ConsoleMessage.RequestedCloseConnectionErrors(),
+              onClear: ConsoleMessage.ClickedClearConnectionErrors(),
+              scope: 'Connection',
+              size: 'Medium',
+            }),
+            Button(h, {
+              label: Match.value(connection).pipe(
+                Match.when(DXLinkConnectionState.NOT_CONNECTED, () => 'Connect'),
+                Match.when(DXLinkConnectionState.CONNECTING, () => 'Connecting…'),
+                Match.when(DXLinkConnectionState.CONNECTED, () => 'Reconnect'),
+                Match.exhaustive
               ),
-              Kit.button(
-                {
-                  label: Match.value(connection).pipe(
-                    Match.when(DXLinkConnectionState.NOT_CONNECTED, () => 'Connect'),
-                    Match.when(DXLinkConnectionState.CONNECTING, () => 'Connecting…'),
-                    Match.when(DXLinkConnectionState.CONNECTED, () => 'Reconnect'),
-                    Match.exhaustive
-                  ),
-                  onClick: isConnected ? Message.ClickedReconnect() : Message.ClickedConnect(),
-                  variant: 'Primary',
-                  isDisabled: isConnecting,
-                },
-                h
-              ),
-              Kit.button(
-                {
-                  label: 'Disconnect',
-                  onClick: Message.ClickedDisconnect(),
-                  isDisabled: model.session._tag === 'Idle',
-                },
-                h
-              ),
-            ]
-          ),
-        ]
-      ),
-    ]
-  )
+              onClick: isConnected
+                ? ConsoleMessage.ClickedReconnect()
+                : ConsoleMessage.ClickedConnect(),
+              variant: 'Primary',
+              disabled: isConnecting,
+            }),
+            Button(h, {
+              label: 'Disconnect',
+              onClick: ConsoleMessage.ClickedDisconnect(),
+              disabled: model.session._tag === 'Idle',
+            })
+          )
+        )
+    )
 }

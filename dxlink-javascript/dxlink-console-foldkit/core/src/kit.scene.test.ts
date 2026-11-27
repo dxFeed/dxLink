@@ -1,171 +1,146 @@
-import { Option } from 'effect'
-import {
-  Command,
-  Mount,
-  all,
-  click,
-  expect,
-  expectAll,
-  given,
-  label,
-  role,
-  scene,
-  text,
-  type,
-} from 'foldkit/scene'
-import { modifyFields } from 'foldkit/struct'
-import { expect as assert, describe, test } from 'vitest'
+import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { Locator } from '@effect/ui/testing'
+import { Combobox, Select } from '@effect/ui-kit'
+import { assert, describe, it } from '@effect/vitest'
+import { Effect, Option } from 'effect'
 
-import { Combobox, Listbox } from '@foldkit/ui'
+import { filterSuggestions } from './kit/fields'
+import { KitFixture, type KitFixtureModel, SYMBOL_SUGGESTIONS } from './kit.fixture'
 
-import * as Kit from './kit'
-import { type Kind, SYMBOL_SUGGESTIONS, initialModel, update, view } from './kit.fixture'
+const options = HtmlLocator.role('option')
 
-/**
- * The fixture's Combobox renders its toggle button from the first frame, and that button
- * carries a Mount of its own, so every Scene over the fixture answers it before anything else.
- */
-const acknowledgeToggleButton = Mount.resolve(
-  Combobox.AttachComboboxPreventBlur,
-  Combobox.Message.CompletedAttachComboboxPreventBlur()
-)
+describe('ListboxField', () => {
+  const trigger = HtmlLocator.role('combobox', { name: 'Kind' })
 
-describe('listboxField', () => {
-  const trigger = role('button', { name: 'Kind' })
+  it.effect(
+    'the label names the button, which shows the placeholder until something is chosen',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(KitFixture, {})
+        s.expect(trigger)
+          .toHaveText('Choose a kind')
+          .expect(trigger)
+          .toHaveAttribute('aria-expanded', 'false')
+          .expect(Locator.text('What the channel subscribes to.'))
+          .toExist()
+          .expect(options)
+          .toBeAbsent()
+          .expect(trigger)
+          .toHaveAttribute('aria-describedby', /description-kind$/)
+      })
+  )
 
-  test('the label names the button, which shows the placeholder until something is chosen', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      acknowledgeToggleButton,
-      expect(trigger).toHaveText('Choose a kind'),
-      expect(trigger).toHaveAttr('aria-expanded', 'false'),
-      expect(trigger).toHaveAccessibleDescription('What the channel subscribes to.'),
-      expect(role('listbox')).toBeAbsent()
-    )
-  })
+  it.effect('opens a list of the options when its Select asks, and takes the one picked', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(KitFixture, {})
+      s.childEmit(Select, 'kind', { _tag: 'RequestedOpen', reason: 'trigger-press' })
+        .expect(trigger)
+        .toHaveAttribute('aria-expanded', 'true')
+        .expect(options)
+        .toHaveCount(3)
+        .expect(HtmlLocator.role('option', { name: 'Candle events' }))
+        .toHaveAttribute('data-disabled', '')
+        .childEmit(Select, 'kind', { _tag: 'Picked', value: 'Trade', reason: 'item-press' })
+        .childEmit(Select, 'kind', { _tag: 'RequestedClose', reason: 'item-press' })
+        .expect(options)
+        .toBeAbsent()
+        .expect(trigger)
+        .toHaveText('Trade events')
+    })
+  )
 
-  test('opens a list of the options and takes the one that is picked', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      acknowledgeToggleButton,
-      click(trigger),
-      Command.resolve(Listbox.FocusItems, Listbox.Message.CompletedFocusItems()),
-      Mount.resolveAll(
-        [Listbox.AnchorListbox, Listbox.Message.CompletedAnchorListbox()],
-        [Listbox.PortalListboxBackdrop, Listbox.Message.CompletedPortalListboxBackdrop()]
-      ),
-      expectAll(all.role('option')).toHaveCount(3),
-      expect(role('option', { name: 'Candle events' })).toHaveAttr('aria-disabled', 'true'),
-      click(role('option', { name: 'Trade events' })),
-      Command.resolve(Listbox.FocusButton, Listbox.Message.CompletedFocusButton()),
-      Mount.expectEnded(Listbox.AnchorListbox, Listbox.PortalListboxBackdrop),
-      expect(role('listbox')).toBeAbsent(),
-      expect(trigger).toHaveText('Trade events')
-    )
-  })
-
-  test('marks the chosen option when the list is opened again', () => {
-    scene(
-      { update, view },
-      given(modifyFields(initialModel, { maybeKind: () => Option.some<Kind>('Quote') })),
-      acknowledgeToggleButton,
-      click(trigger),
-      Command.resolve(Listbox.FocusItems, Listbox.Message.CompletedFocusItems()),
-      Mount.resolveAll(
-        [Listbox.AnchorListbox, Listbox.Message.CompletedAnchorListbox()],
-        [Listbox.PortalListboxBackdrop, Listbox.Message.CompletedPortalListboxBackdrop()]
-      ),
-      expect(role('option', { name: 'Quote events' })).toHaveAttr('data-selected'),
-      expect(role('option', { name: 'Trade events' })).not.toHaveAttr('data-selected')
-    )
-  })
+  it.effect('marks the chosen option when the list is opened again', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(KitFixture, {})
+      s.given((model: KitFixtureModel) => ({
+        ...model,
+        maybeKind: Option.some('Quote' as const),
+        isKindOpen: true,
+      }))
+        .expect(HtmlLocator.role('option', { name: 'Quote events' }))
+        .toHaveAttribute('data-selected', '')
+        .expect(HtmlLocator.role('option', { name: 'Trade events' }))
+        .toHaveAttribute('data-selected', false)
+    })
+  )
 })
 
-describe('comboboxField', () => {
-  const input = label('Symbol')
+describe('ComboboxField', () => {
+  const input = HtmlLocator.role('combobox', { name: 'Symbol' })
 
-  test('is a labelled input with its help line', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      acknowledgeToggleButton,
-      expect(input).toHaveValue(''),
-      expect(input).toHaveAttr('placeholder', 'AAPL'),
-      expect(input).toHaveAccessibleDescription('Any symbol, see the symbol guide.'),
-      expect(role('link', { name: 'the symbol guide' })).toExist(),
-      expect(role('listbox')).toBeAbsent()
-    )
-  })
+  it.effect('is a labelled input with its help line', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(KitFixture, {})
+      s.expect(input)
+        .toHaveValue('')
+        .expect(input)
+        .toHaveAttribute('placeholder', 'AAPL')
+        .expect(Locator.text('Any symbol, see ', { exact: false }))
+        .toExist()
+        .expect(HtmlLocator.role('link', { name: 'the symbol guide' }))
+        .toExist()
+        .expect(options)
+        .toBeAbsent()
+    })
+  )
 
-  test('typing narrows the suggestions, and picking one writes it into the input', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      acknowledgeToggleButton,
-      type(input, 'a'),
-      Mount.resolveAll(
-        [Combobox.AnchorCombobox, Combobox.Message.CompletedAnchorCombobox()],
-        [Combobox.PortalComboboxBackdrop, Combobox.Message.CompletedPortalComboboxBackdrop()]
-      ),
-      expectAll(all.role('option')).toHaveCount(3),
-      expect(role('option', { name: 'MSFT' })).toBeAbsent(),
-      click(role('option', { name: 'AMZN' })),
-      Command.resolve(Combobox.FocusInput, Combobox.Message.CompletedFocusInput()),
-      Mount.expectEnded(Combobox.AnchorCombobox, Combobox.PortalComboboxBackdrop),
-      expect(role('listbox')).toBeAbsent(),
-      expect(input).toHaveValue('AMZN')
-    )
-  })
+  it.effect('typing narrows the suggestions, and picking one writes it into the input', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(KitFixture, {})
+      s.childEmit(Combobox, 'symbol', {
+        _tag: 'RequestedInputValue',
+        inputValue: 'a',
+        reason: 'input-change',
+      })
+        .childEmit(Combobox, 'symbol', { _tag: 'RequestedOpen', reason: 'input-change' })
+        .expect(options)
+        .toHaveCount(3)
+        .expect(HtmlLocator.role('option', { name: 'MSFT' }))
+        .toBeAbsent()
+        .childEmit(Combobox, 'symbol', { _tag: 'Picked', value: 'AMZN', reason: 'item-press' })
+        .childEmit(Combobox, 'symbol', { _tag: 'RequestedClose', reason: 'item-press' })
+        .expect(options)
+        .toBeAbsent()
+        .expect(input)
+        .toHaveValue('AMZN')
+    })
+  )
 
-  test('text that matches no suggestion stays as typed', () => {
-    scene(
-      { update, view },
-      given(initialModel),
-      acknowledgeToggleButton,
-      type(input, 'EUR/USD'),
-      expect(role('listbox')).toBeAbsent(),
-      expect(input).toHaveValue('EUR/USD'),
-      expect(text('Any symbol, see ', { exact: false })).toExist()
-    )
-  })
+  it.effect('text that matches no suggestion stays as typed, and opens no list', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(KitFixture, {})
+      s.childEmit(Combobox, 'symbol', {
+        _tag: 'RequestedInputValue',
+        inputValue: 'EUR/USD',
+        reason: 'input-change',
+      })
+        .childEmit(Combobox, 'symbol', { _tag: 'RequestedOpen', reason: 'input-change' })
+        .expect(options)
+        .toBeAbsent()
+        .expect(input)
+        .toHaveValue('EUR/USD')
+    })
+  )
 })
 
 describe('filterSuggestions', () => {
-  test('offers everything for an empty field', () => {
-    assert(Kit.filterSuggestions(SYMBOL_SUGGESTIONS, '')).toEqual(SYMBOL_SUGGESTIONS)
+  it('offers everything for an empty field', () => {
+    assert.deepStrictEqual(filterSuggestions(SYMBOL_SUGGESTIONS, ''), SYMBOL_SUGGESTIONS)
   })
 
-  test('puts what is typed first, so committing the first item never changes it', () => {
-    assert(Kit.filterSuggestions(SYMBOL_SUGGESTIONS, 'ms')).toEqual(['ms', 'MSFT'])
-    assert(Kit.filterSuggestions(SYMBOL_SUGGESTIONS, ' a ')).toEqual([' a ', 'AAPL', 'AMZN'])
+  it('puts what is typed first, so committing the first item never changes it', () => {
+    assert.deepStrictEqual(filterSuggestions(SYMBOL_SUGGESTIONS, 'ms'), ['ms', 'MSFT'])
+    assert.deepStrictEqual(filterSuggestions(SYMBOL_SUGGESTIONS, ' a '), [' a ', 'AAPL', 'AMZN'])
   })
 
-  test('offers nothing for text no suggestion contains', () => {
-    assert(Kit.filterSuggestions(SYMBOL_SUGGESTIONS, 'zz')).toEqual([])
+  it('offers nothing for text no suggestion contains', () => {
+    assert.deepStrictEqual(filterSuggestions(SYMBOL_SUGGESTIONS, 'zz'), [])
   })
 
-  test('follows an exact pick with every other suggestion', () => {
-    assert(Kit.filterSuggestions(SYMBOL_SUGGESTIONS, 'MSFT')).toEqual([
+  it('follows an exact pick with every other suggestion', () => {
+    assert.deepStrictEqual(filterSuggestions(SYMBOL_SUGGESTIONS, 'MSFT'), [
       'MSFT',
       ...SYMBOL_SUGGESTIONS.filter((symbol) => symbol !== 'MSFT'),
     ])
-  })
-})
-
-describe('withComboboxText', () => {
-  test('puts the text in the input of a closed Combobox', () => {
-    scene(
-      { update, view },
-      given(
-        modifyFields(initialModel, {
-          symbolCombobox: (combobox) => Kit.withComboboxText(combobox, 'IBM'),
-        })
-      ),
-      acknowledgeToggleButton,
-      expect(label('Symbol')).toHaveValue('IBM'),
-      expect(role('listbox')).toBeAbsent()
-    )
   })
 })
