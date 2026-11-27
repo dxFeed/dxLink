@@ -18,9 +18,9 @@
   "updateInternalDependencies": "patch",
   "ignore": [
     "@dxfeed/dxlink-debug-console",
-    "@dxfeed/dxlink-console-foldkit-core",
-    "@dxfeed/dxlink-console-foldkit-market-data",
-    "@dxfeed/dxlink-console-foldkit-rpc",
-    "@dxfeed/dxlink-debug-console-foldkit"
+    "@dxfeed/dxlink-console-effect-core",
+    "@dxfeed/dxlink-console-effect-market-data",
+    "@dxfeed/dxlink-console-effect-rpc",
+    "@dxfeed/dxlink-debug-console-effect"
   ]
 }

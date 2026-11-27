@@ -8,9 +8,9 @@
       "port": 4280
     },
     {
-      "name": "debug-console-foldkit",
+      "name": "debug-console-effect",
       "runtimeExecutable": "pnpm",
-      "runtimeArgs": ["-C", "dxlink-javascript", "--filter", "@dxfeed/dxlink-debug-console-foldkit", "dev"],
+      "runtimeArgs": ["-C", "dxlink-javascript", "--filter", "@dxfeed/dxlink-debug-console-effect", "dev"],
       "port": 4281
     }
   ]

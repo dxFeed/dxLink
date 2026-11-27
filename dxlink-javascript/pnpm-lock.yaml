@@ -88,18 +88,18 @@ importers:
         specifier: ^8.0.16
         version: 8.2.1(@types/node@24.13.3)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1)
 
-  dxlink-console-foldkit/app:
+  dxlink-console-effect/app:
     dependencies:
       '@dxfeed/dxlink-api':
         specifier: workspace:*
         version: link:../../dxlink-api
-      '@dxfeed/dxlink-console-foldkit-core':
+      '@dxfeed/dxlink-console-effect-core':
         specifier: workspace:*
         version: link:../core
-      '@dxfeed/dxlink-console-foldkit-market-data':
+      '@dxfeed/dxlink-console-effect-market-data':
         specifier: workspace:*
         version: link:../market-data
-      '@dxfeed/dxlink-console-foldkit-rpc':
+      '@dxfeed/dxlink-console-effect-rpc':
         specifier: workspace:*
         version: link:../rpc
       '@effect/platform-browser':
@@ -149,7 +149,7 @@ importers:
         specifier: ^5.0.2
         version: 5.1.1(@types/node@24.13.3)(happy-dom@20.14.6)(jsdom@29.1.1)(vite@8.3.8(@types/node@24.13.3)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
-  dxlink-console-foldkit/core:
+  dxlink-console-effect/core:
     dependencies:
       '@dxfeed/dxlink-api':
         specifier: workspace:*
@@ -189,7 +189,7 @@ importers:
         specifier: ^5.0.2
         version: 5.1.1(@types/node@24.13.3)(happy-dom@20.14.6)(jsdom@29.1.1)(vite@8.3.8(@types/node@24.13.3)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
-  dxlink-console-foldkit/market-data:
+  dxlink-console-effect/market-data:
     dependencies:
       '@devexperts/dxcharts-lite':
         specifier: ^2.7.33
@@ -197,7 +197,7 @@ importers:
       '@dxfeed/dxlink-api':
         specifier: workspace:*
         version: link:../../dxlink-api
-      '@dxfeed/dxlink-console-foldkit-core':
+      '@dxfeed/dxlink-console-effect-core':
         specifier: workspace:*
         version: link:../core
       '@effect/platform-browser':
@@ -235,7 +235,7 @@ importers:
         specifier: ^5.0.2
         version: 5.1.1(@types/node@24.13.3)(happy-dom@20.14.6)(jsdom@29.1.1)(vite@8.3.8(@types/node@24.13.3)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
-  dxlink-console-foldkit/rpc:
+  dxlink-console-effect/rpc:
     dependencies:
       '@bufbuild/protobuf':
         specifier: ^2.12.0
@@ -243,7 +243,7 @@ importers:
       '@dxfeed/dxlink-api':
         specifier: workspace:*
         version: link:../../dxlink-api
-      '@dxfeed/dxlink-console-foldkit-core':
+      '@dxfeed/dxlink-console-effect-core':
         specifier: workspace:*
         version: link:../core
       '@dxfeed/dxlink-protobuf-es':
@@ -5444,7 +5444,7 @@ snapshots:
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
       '@jridgewell/trace-mapping': 0.3.31
 
   '@jridgewell/remapping@2.3.5':
@@ -5461,7 +5461,7 @@ snapshots:
   '@jridgewell/trace-mapping@0.3.31':
     dependencies:
       '@jridgewell/resolve-uri': 3.1.2
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
 
   '@jsep-plugin/assignment@1.3.0(jsep@1.4.0)':
     dependencies:
@@ -6080,7 +6080,7 @@ snapshots:
       jiti: 2.7.0
       lightningcss: 1.33.0
       magic-string: 1.4.5
-      source-map-js: 1.2.1
+      source-map-js: 1.2.3
       tailwindcss: 4.3.5
 
   '@tailwindcss/oxide-android-arm64@4.3.5':
@@ -7120,9 +7120,9 @@ snapshots:
       strnum: 2.4.1
       xml-naming: 0.3.0
 
-  fdir@6.5.0(picomatch@4.0.5):
+  fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:
-      picomatch: 4.0.5
+      picomatch: 4.0.7
 
   file-entry-cache@8.0.0:
     dependencies:
@@ -8237,8 +8237,8 @@ snapshots:
 
   tinyglobby@0.2.17:
     dependencies:
-      fdir: 6.5.0(picomatch@4.0.5)
-      picomatch: 4.0.5
+      fdir: 6.5.0(picomatch@4.0.7)
+      picomatch: 4.0.7
 
   tinyrainbow@3.1.1: {}
 
