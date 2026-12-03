@@ -1,4 +1,4 @@
-import { Html } from '@effect/ui/html'
+import { Html } from 'effect/ui/html'
 
 import { ChannelProps } from '@dxfeed/dxlink-console-effect-core'
 

@@ -1,4 +1,4 @@
-import type { Html } from '@effect/ui/html'
+import type { Html } from 'effect/ui/html'
 import { Array, Option } from 'effect'
 
 import { Kit, formatLocalTime } from '@dxfeed/dxlink-console-effect-core'

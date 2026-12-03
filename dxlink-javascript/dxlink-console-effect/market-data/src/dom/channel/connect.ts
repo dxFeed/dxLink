@@ -1,4 +1,4 @@
-import { UiSchema } from '@effect/ui'
+import { UiSchema } from 'effect/ui'
 import { Array, Duration, Effect, Option, Queue, Schema, type Scope, Stream, pipe } from 'effect'
 
 import {

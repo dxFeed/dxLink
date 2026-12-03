@@ -1,5 +1,5 @@
-import { Command, Query } from '@effect/ui'
-import { HtmlFiles } from '@effect/ui/html'
+import { Command, Query } from 'effect/ui'
+import { HtmlFiles } from 'effect/ui/html'
 import { Array, Effect, Option, Schema } from 'effect'
 import { HttpClient } from 'effect/http'
 

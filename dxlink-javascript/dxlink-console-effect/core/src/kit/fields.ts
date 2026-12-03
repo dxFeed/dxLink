@@ -1,6 +1,6 @@
-import type { View } from '@effect/ui'
-import type { Html } from '@effect/ui/html'
-import { Combobox, Select } from '@effect/ui-kit'
+import type { View } from 'effect/ui'
+import type { Html } from 'effect/ui/html'
+import { Combobox, Select } from 'effect/ui/kit'
 import { Array, Option, Predicate, String } from 'effect'
 
 import {
@@ -32,7 +32,14 @@ const FLOATING_LIST_PLACEMENT = {
   collisionPadding: 8,
 } as const
 
-const fieldDataAttributes = (disabled: boolean, invalid: boolean) => ({
+const fieldDataAttributes = (
+  disabled: boolean,
+  invalid: boolean
+): Readonly<{
+  'data-disabled': string | undefined
+  'data-invalid': string | undefined
+  'aria-invalid': 'true' | undefined
+}> => ({
   'data-disabled': disabled ? '' : undefined,
   'data-invalid': invalid ? '' : undefined,
   'aria-invalid': invalid ? 'true' : undefined,
@@ -234,7 +241,7 @@ export type ListboxOption<Value extends string = string> = Readonly<{
 }>
 
 /**
- * A labelled single-select drawn with `@effect/ui-kit`'s `Select`: a button that reads like a
+ * A labelled single-select drawn with `effect/ui/kit`'s `Select`: a button that reads like a
  * text field and opens a floating list of options under it.
  *
  * The caller's Model holds both the selected value and whether the list is open, and the
@@ -370,7 +377,7 @@ export const filterSuggestions = (
 }
 
 /**
- * A labelled free-text input drawn with `@effect/ui-kit`'s `Combobox`: typing filters a
+ * A labelled free-text input drawn with `effect/ui/kit`'s `Combobox`: typing filters a
  * floating list of suggestions under the input (see {@link filterSuggestions}), and picking
  * one writes it into the input. The field stays free text — a value that is not among the
  * suggestions is kept as typed.

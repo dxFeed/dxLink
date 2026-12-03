@@ -1,4 +1,4 @@
-import { HtmlFiles } from '@effect/ui/html'
+import { HtmlFiles } from 'effect/ui/html'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Layer, Option } from 'effect'
 
@@ -52,6 +52,7 @@ describe('LoadDescriptorFile', () => {
 
           return { opened: true, files }
         }),
+      download: () => Effect.void,
     }
 
     const message = yield* LoadDescriptorFile.make().effect.pipe(

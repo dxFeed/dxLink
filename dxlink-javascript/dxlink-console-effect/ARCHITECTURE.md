@@ -1,13 +1,13 @@
 # dxlink-debug-console-effect — Architecture
 
-The dxLink debug console built on [Effect UI](https://ui.effect.website) (`@effect/ui`), the
-successor of Foldkit 0.x: The Elm Architecture on Effect, with a Model, `update` and `view` per
-component. It offers the FEED, DOM and RPC channel services and mirrors the package layout of
+The dxLink debug console built on [Effect UI](https://ui.effect.website) (`effect/ui`): The Elm
+Architecture on Effect, with a Model, `update` and `view` per component. It offers the FEED, DOM and RPC channel services and mirrors the package layout of
 the React console in [`../dxlink-console`](../dxlink-console), which stays the home of INDICHART.
 
-Effect UI is in public preview and is installed from a pkg.pr.new snapshot pinned to one commit
-(see `package.json`). Its conventions are in its own guide, `node_modules/@effect/ui/AGENTS.md`;
-for running and checking this console see [README.md](./README.md).
+Effect UI ships inside the `effect` package (`effect/ui`, `effect/ui/html`, `effect/ui/kit` and
+their `testing` modules) and is marked unstable. Its conventions are in Effect's guides,
+`node_modules/effect/AGENTS.md` and `node_modules/effect/ai-docs/src/90_ui/`; for running and
+checking this console see [README.md](./README.md).
 
 ```
 VIEW      pure functions (h, Model) → Html        wire Messages, never run effects
@@ -37,7 +37,7 @@ interrupts its Subscriptions. Everything those objects report comes back as Mess
 ```
 App (app)            theme, app bar; the configuration profile as props
 └─ Console (core)    connection form, session state, the card list, the request dialog
-   ├─ request dialog  each plugin's Request, kept alive between dialog opens
+   ├─ request dialog  each plugin's Request, a bound child that lives as long as the Console
    └─ Session (core)  keyed by session id; provides DxLinkClient; client status Stream
       └─ one Channel per card, keyed by card id — each a failure boundary
 ```
@@ -198,7 +198,7 @@ first render as the `initialThemeMode` prop, and follows the OS preference with
 `HtmlSubscription.onMediaQuery`.
 
 Floating panels — the error list, and the option lists of `Kit.ListboxField` and
-`Kit.ComboboxField` — are `@effect/ui-kit` popups in the browser's top layer. They keep their
+`Kit.ComboboxField` — are `effect/ui/kit` popups in the browser's top layer. They keep their
 place in the document, so they are descendants of the app's root element and follow its `dark`
 class like everything else.
 

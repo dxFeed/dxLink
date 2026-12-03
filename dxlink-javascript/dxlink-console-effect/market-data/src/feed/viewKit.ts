@@ -1,6 +1,6 @@
-import type { View } from '@effect/ui'
-import type { Html } from '@effect/ui/html'
-import { RadioGroup } from '@effect/ui-kit'
+import type { View } from 'effect/ui'
+import type { Html } from 'effect/ui/html'
+import { RadioGroup } from 'effect/ui/kit'
 import { Array, Option } from 'effect'
 
 import { Kit } from '@dxfeed/dxlink-console-effect-core'

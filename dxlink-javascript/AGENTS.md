@@ -21,7 +21,7 @@ dxLink JavaScript API
 ## Packages
 
 - `@dxfeed/dxlink-api` re-exports public API from all dxlink JavaScript protocol packages. The `dxlink-console/*` packages are not re-exported: they are UI libraries built on top of `@dxfeed/dxlink-api`.
-- `dxlink-console-effect/*` is the debug console on Effect UI (FEED, DOM, RPC). Its packages are private, linted with `oxlint` rather than ESLint, and follow Effect UI's guide in `node_modules/@effect/ui/AGENTS.md`; read `dxlink-console-effect/AGENTS.md` before changing them.
+- `dxlink-console-effect/*` is the debug console on Effect UI (FEED, DOM, RPC). Its packages are private, linted with `oxlint` rather than ESLint, and follow Effect's guides in `node_modules/effect/AGENTS.md` and `node_modules/effect/ai-docs/src/90_ui/`; read `dxlink-console-effect/AGENTS.md` before changing them.
 
 ## Development Commands
 

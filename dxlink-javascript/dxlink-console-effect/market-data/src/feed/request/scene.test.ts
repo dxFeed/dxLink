@@ -1,5 +1,5 @@
-import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
-import { RadioGroup } from '@effect/ui-kit'
+import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
+import { RadioGroup } from 'effect/ui/kit'
 import { describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 

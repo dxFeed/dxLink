@@ -1,4 +1,4 @@
-import { UiSchema } from '@effect/ui'
+import { UiSchema } from 'effect/ui'
 import { Array, Option, Schema, pipe } from 'effect'
 import { AsyncResult } from 'effect/reactivity'
 

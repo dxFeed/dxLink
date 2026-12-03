@@ -1,5 +1,5 @@
-import { Component } from '@effect/ui'
-import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
+import { Component } from 'effect/ui'
+import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
 import { describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 

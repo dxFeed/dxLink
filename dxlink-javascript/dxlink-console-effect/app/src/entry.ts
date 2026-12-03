@@ -1,4 +1,4 @@
-import { BrowserHost } from '@effect/ui/html'
+import { BrowserHost } from 'effect/ui/html'
 import { Array, Effect, Layer, Option } from 'effect'
 
 import { BrowserKeyValueStore } from '@effect/platform-browser'

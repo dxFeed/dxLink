@@ -1,4 +1,4 @@
-import type { Html } from '@effect/ui/html'
+import type { Html } from 'effect/ui/html'
 import { Array, Option, Predicate, String } from 'effect'
 
 import { Kit } from '@dxfeed/dxlink-console-effect-core'

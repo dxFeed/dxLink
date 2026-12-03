@@ -1,5 +1,5 @@
-import { HtmlLocator, HtmlPlay } from '@effect/ui/html/testing'
-import { Locator, TestHost } from '@effect/ui/testing'
+import { HtmlLocator, HtmlPlay } from 'effect/ui/html/testing'
+import { Locator, TestHost } from 'effect/ui/testing'
 import { describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 

@@ -1,5 +1,6 @@
-import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
-import { Locator } from '@effect/ui/testing'
+import type { Html } from 'effect/ui/html'
+import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
+import { Locator } from 'effect/ui/testing'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Option } from 'effect'
 
@@ -34,7 +35,7 @@ const asks = HtmlLocator.role('table', { name: 'Asks' })
 const textsInside = (
   s: { readonly all: (locator: Locator.Locator) => ReadonlyArray<Locator.Node> },
   table: Locator.Locator,
-  role: string
+  role: Html.AriaRole
 ): ReadonlyArray<string> =>
   s.all(Locator.inside(table, HtmlLocator.role(role))).map((node) => Locator.textOf(node).trim())
 

@@ -1,12 +1,12 @@
 # Agent Development Notes
 
-This is an Effect UI app. Before writing any code in this project, read Effect UI's own guide,
-`node_modules/@effect/ui/AGENTS.md` (resolve it from inside a package, e.g.
-`core/node_modules/@effect/ui/AGENTS.md`), and the worked examples it names under
-`node_modules/@effect/ui/ai-docs/src/10_ui/`. It covers the architecture, the APIs and the
-conventions the project is built on. Effect code outside components follows Effect's own guide,
-`node_modules/effect/AGENTS.md`, and its `ai-docs`. The installed source of `effect`,
-`@effect/ui` and `@effect/ui-kit` is the ground truth for every signature.
+This is an Effect UI app on `effect/ui`, which ships inside the `effect` package. Before writing
+any code in this project, read Effect's own guide, `node_modules/effect/AGENTS.md` (resolve it
+from inside a package, e.g. `core/node_modules/effect/AGENTS.md`), then its Effect UI guides,
+`node_modules/effect/ai-docs/src/90_ui/*/LLMS.md` — the basics guide first, then the one for the
+task at hand — and the worked examples next to them. They cover the architecture, the APIs and
+the conventions the project is built on. The installed source of `effect` (`src/ui/**` for
+`effect/ui`, `effect/ui/html` and `effect/ui/kit`) is the ground truth for every signature.
 
 ## Project Notes
 

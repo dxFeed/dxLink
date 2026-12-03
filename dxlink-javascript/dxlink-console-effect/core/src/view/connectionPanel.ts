@@ -1,4 +1,4 @@
-import type { Html } from '@effect/ui/html'
+import type { Html } from 'effect/ui/html'
 import { Array, Match, Option } from 'effect'
 
 import { DXLinkConnectionState } from '@dxfeed/dxlink-api'

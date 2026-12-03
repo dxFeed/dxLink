@@ -1,6 +1,6 @@
-import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
-import { Locator } from '@effect/ui/testing'
-import { Dialog, Popover, PopoverEvents } from '@effect/ui-kit'
+import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
+import { Locator } from 'effect/ui/testing'
+import { Dialog, Popover, PopoverEvents } from 'effect/ui/kit'
 import { describe, it } from '@effect/vitest'
 import { Effect, Option, Redacted } from 'effect'
 

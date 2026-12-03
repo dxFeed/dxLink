@@ -1,11 +1,11 @@
-import { Command, Component, UiStruct } from '@effect/ui'
-import { Html } from '@effect/ui/html'
-import { Dialog } from '@effect/ui-kit'
-import { Array, Effect, Layer, Option, Redacted, Schema, String } from 'effect'
+import { Command, Component, UiStruct } from 'effect/ui'
+import { Html } from 'effect/ui/html'
+import { Dialog } from 'effect/ui/kit'
+import { Array, Effect, Layer, Option, Record, Redacted, Schema, String } from 'effect'
 
 import { DXLinkAuthState, DXLinkConnectionState } from '@dxfeed/dxlink-api'
 
-import type { ChannelPlugin } from './channel/plugin'
+import type { ChannelPlugin, ChannelRequestComponent } from './channel/plugin'
 import { type ClientCallError, type SessionClientNotFound, SessionClients } from './client'
 import type { ConsoleConfig } from './domain/config'
 import { clearErrors, emptyErrorLog, prependError, reportError } from './domain/error'
@@ -235,6 +235,21 @@ export const makeConsole = (plugins: ReadonlyArray<ChannelPlugin>) => {
     props: ConsoleProps,
     model: ConsoleModel,
     message: ConsoleMessage,
+    children: ($) =>
+      Record.fromIterableWith(
+        Array.filter(plugins, (plugin) => isOffered($.props.config, plugin.kind)),
+        (plugin) => [
+          plugin.kind,
+          Component.child<ChannelRequestComponent, ConsoleMessage>(plugin.Request, {
+            key: plugin.kind,
+            onEmit: {
+              RequestedOpen: ({ config }) =>
+                ConsoleMessage.RequestedOpenChannel({ kind: plugin.kind, config }),
+              RequestedCancel: () => ConsoleMessage.RequestedCancelChannelRequest(),
+            },
+          }),
+        ]
+      ),
   })
 
   const closeRequestDialog = ConsoleDef.update(($) => $.evolve({ isRequestDialogOpen: false }))
@@ -286,7 +301,7 @@ export const makeConsole = (plugins: ReadonlyArray<ChannelPlugin>) => {
       },
       view: (dialog) =>
         h.div.class('contents').children(
-          dialog.portal(h.dialog)?.children(
+          dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class('fixed inset-0 bg-black/50')),
             dialog
               .viewport(h.div.class('fixed inset-0 flex items-center justify-center p-4'))
@@ -307,26 +322,10 @@ export const makeConsole = (plugins: ReadonlyArray<ChannelPlugin>) => {
                         onSome: (plugin) => plugin.dialogTitle,
                       })
                     ),
-                    h.keepAlive(
-                      ({ key, props }) => isOffered(props.config, key),
-                      (s) =>
-                        Option.match(maybePlugin, {
-                          onNone: () => null,
-                          onSome: (plugin) =>
-                            plugin.Request(s, {
-                              key: plugin.kind,
-                              onEmit: {
-                                RequestedOpen: ({ config }) =>
-                                  ConsoleMessage.RequestedOpenChannel({
-                                    kind: plugin.kind,
-                                    config,
-                                  }),
-                                RequestedCancel: () =>
-                                  ConsoleMessage.RequestedCancelChannelRequest(),
-                              },
-                            }),
-                        })
-                    )
+                    Option.match(maybePlugin, {
+                      onNone: () => null,
+                      onSome: (plugin) => h.children[plugin.kind]?.() ?? null,
+                    })
                   )
               )
           )

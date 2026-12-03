@@ -1,4 +1,4 @@
-import { Command } from '@effect/ui'
+import { Command } from 'effect/ui'
 import { Effect, Option, Schema } from 'effect'
 
 import { reportError } from '@dxfeed/dxlink-console-effect-core'

@@ -1,4 +1,4 @@
-import { Subscription } from '@effect/ui'
+import { Subscription } from 'effect/ui'
 import { Cause, Effect, Queue, Stream } from 'effect'
 
 import { type ReportedError, reportError } from '../domain/error'

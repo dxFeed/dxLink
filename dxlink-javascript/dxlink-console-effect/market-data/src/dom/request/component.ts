@@ -1,5 +1,5 @@
-import { UiSchema } from '@effect/ui'
-import { Html } from '@effect/ui/html'
+import { UiSchema } from 'effect/ui'
+import { Html } from 'effect/ui/html'
 import { Option, Schema } from 'effect'
 
 import { ChannelRequestEvents, Kit } from '@dxfeed/dxlink-console-effect-core'

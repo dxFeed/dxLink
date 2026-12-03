@@ -1,5 +1,5 @@
-import type { Html } from '@effect/ui/html'
-import { Popover } from '@effect/ui-kit'
+import type { Html } from 'effect/ui/html'
+import { Popover } from 'effect/ui/kit'
 import { Array } from 'effect'
 
 import { MAX_ERRORS, type TimestampedError } from '../domain/error'
@@ -53,7 +53,7 @@ const ErrorItem = <M>(h: Html.H<M>, error: TimestampedError) =>
 
 /**
  * A button that opens a floating list of protocol errors, newest first, drawn with
- * `@effect/ui-kit`'s `Popover`.
+ * `effect/ui/kit`'s `Popover`.
  *
  * Used at both scopes: the connection panel passes the connection's errors, and each channel
  * card passes its own. Renders nothing when there is nothing to report. The count is the
@@ -88,7 +88,7 @@ export const ErrorCenter = <M>(h: Html.H<M>, options: ErrorCenterOptions<M>) =>
                 Icon(h, ICON_ERROR),
                 `${errors.length} error${errors.length === 1 ? '' : 's'}`
               ),
-            popover.portal(h.dialog)?.children(
+            popover.portal(h.div)?.children(
               popover.positioner(h.div.class(POPOVER_RESET_CLASS)).children(
                 popover
                   .popup(h.div.class(`w-[420px] max-w-[90vw] text-left ${FLOATING_PANEL_CLASS}`))

@@ -1,5 +1,5 @@
-import { Component, UiStruct } from '@effect/ui'
-import { Html } from '@effect/ui/html'
+import { Component, UiStruct } from 'effect/ui'
+import { Html } from 'effect/ui/html'
 import { Layer, Option } from 'effect'
 
 import {

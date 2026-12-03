@@ -1,4 +1,4 @@
-import { Story } from '@effect/ui/testing'
+import { Story } from 'effect/ui/testing'
 import { assert, describe, expect, it } from '@effect/vitest'
 import { Effect, Option, Schema } from 'effect'
 

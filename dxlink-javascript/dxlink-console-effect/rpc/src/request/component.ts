@@ -1,5 +1,5 @@
-import { Component } from '@effect/ui'
-import { Html } from '@effect/ui/html'
+import { Component } from 'effect/ui'
+import { Html } from 'effect/ui/html'
 import { Layer, Option, String } from 'effect'
 import { FetchHttpClient } from 'effect/http'
 

@@ -10,10 +10,9 @@ same package layout — `core`, `market-data`, `rpc` and the `app` that composes
 is offered by the React console only. All four packages here are private: nothing is published,
 and the app is run locally or built into static files a dxLink server can serve.
 
-Design is in [ARCHITECTURE.md](./ARCHITECTURE.md); Effect UI's conventions are in its own guide,
-`node_modules/@effect/ui/AGENTS.md`. Effect UI is in public preview and is not on npm: the packages
-install `@effect/ui`, `@effect/ui-kit` and `@effect/ui-devtools` from a pkg.pr.new snapshot pinned
-to one commit.
+Design is in [ARCHITECTURE.md](./ARCHITECTURE.md); Effect UI's conventions are in Effect's own
+guides, `node_modules/effect/AGENTS.md` and `node_modules/effect/ai-docs/src/90_ui/`. Effect UI
+ships inside `effect` as `effect/ui` (marked unstable); the inspector is `@effect/ui-devtools`.
 
 ## Running
 

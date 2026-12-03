@@ -1,4 +1,4 @@
-import { type Component, UiSchema } from '@effect/ui'
+import { type Component, UiSchema } from 'effect/ui'
 import { type Effect, type Option, Schema, type Scope } from 'effect'
 
 import type { DxLinkClient } from '../client'

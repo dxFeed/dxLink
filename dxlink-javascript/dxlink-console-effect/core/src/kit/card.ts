@@ -1,5 +1,5 @@
-import type { View } from '@effect/ui'
-import type { Html } from '@effect/ui/html'
+import type { View } from 'effect/ui'
+import type { Html } from 'effect/ui/html'
 import { Array, Option, Record, pipe } from 'effect'
 
 import { ChannelCard as ChannelCardState } from '../channel/card'

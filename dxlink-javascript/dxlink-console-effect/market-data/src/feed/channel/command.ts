@@ -1,5 +1,5 @@
 import { Clipboard } from '@effect/platform-browser'
-import { Command } from '@effect/ui'
+import { Command } from 'effect/ui'
 import { Effect, Layer, MutableRef, Option, Schema } from 'effect'
 
 import { type DXLinkFeed, type FeedContract, FeedDataFormat } from '@dxfeed/dxlink-api'

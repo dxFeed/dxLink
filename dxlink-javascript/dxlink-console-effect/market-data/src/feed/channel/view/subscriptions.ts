@@ -1,5 +1,5 @@
-import type { Html } from '@effect/ui/html'
-import { Tabs } from '@effect/ui-kit'
+import type { Html } from 'effect/ui/html'
+import { Tabs } from 'effect/ui/kit'
 import { Array, Option, Record } from 'effect'
 
 import { Kit } from '@dxfeed/dxlink-console-effect-core'

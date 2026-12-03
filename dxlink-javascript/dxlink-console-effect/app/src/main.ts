@@ -1,5 +1,5 @@
-import { Command, Component, Head, UiSchema } from '@effect/ui'
-import { Html, HtmlHead, HtmlSubscription } from '@effect/ui/html'
+import { Command, Component, Head, UiSchema } from 'effect/ui'
+import { Html, HtmlHead, HtmlSubscription } from 'effect/ui/html'
 import { Array, Effect, Match, Schema } from 'effect'
 import { KeyValueStore } from 'effect/persistence'
 

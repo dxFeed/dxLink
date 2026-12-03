@@ -1,5 +1,5 @@
-import { Component, Mount, Subscription, UiSchema } from '@effect/ui'
-import { Html } from '@effect/ui/html'
+import { Component, Mount, Subscription, UiSchema } from 'effect/ui'
+import { Html } from 'effect/ui/html'
 import { Array, Cause, Effect, Option, Queue, Schema, Stream } from 'effect'
 import type { AsyncResult } from 'effect/reactivity'
 

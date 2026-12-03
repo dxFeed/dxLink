@@ -1,4 +1,4 @@
-import { UiStruct } from '@effect/ui'
+import { UiStruct } from 'effect/ui'
 import { Array, Option, pipe } from 'effect'
 
 import { Summary } from '../domain'

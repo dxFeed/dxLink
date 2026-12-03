@@ -1,5 +1,5 @@
-import { HtmlLocator, HtmlScene } from '@effect/ui/html/testing'
-import { Locator, Story } from '@effect/ui/testing'
+import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
+import { Locator, Story } from 'effect/ui/testing'
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, Effect, Option } from 'effect'
 import { AsyncResult } from 'effect/reactivity'

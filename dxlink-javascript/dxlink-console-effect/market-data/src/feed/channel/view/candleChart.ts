@@ -1,5 +1,5 @@
 import { type Chart, createChart } from '@devexperts/dxcharts-lite'
-import { Html } from '@effect/ui/html'
+import { Html } from 'effect/ui/html'
 import { Schema } from 'effect'
 
 import { Candle } from '../../domain/candles'

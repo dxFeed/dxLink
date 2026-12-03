@@ -1,4 +1,4 @@
-import type { Html } from '@effect/ui/html'
+import type { Html } from 'effect/ui/html'
 import { Redacted, String } from 'effect'
 
 import { TextField } from '../kit/fields'

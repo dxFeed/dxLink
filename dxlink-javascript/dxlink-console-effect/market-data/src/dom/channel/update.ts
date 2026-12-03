@@ -1,4 +1,4 @@
-import { UiStruct } from '@effect/ui'
+import { UiStruct } from 'effect/ui'
 import { Option } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'

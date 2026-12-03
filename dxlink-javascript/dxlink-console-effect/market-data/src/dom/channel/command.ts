@@ -1,4 +1,4 @@
-import { Command } from '@effect/ui'
+import { Command } from 'effect/ui'
 import { Array, Effect, Option, Schema } from 'effect'
 
 import { ChannelFailure, attempt } from '../../lib/failure'
