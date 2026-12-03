@@ -85,10 +85,19 @@ describe('Console as a Play', () => {
         yield* play.expect(heading('Authorization')).toBeAbsent()
         yield* play.expect(button('Echo')).toBeDisabled(false)
 
-        // Reconnect keeps the session, its client and the channels area.
+        // An open channel whose Model has moved on from its config.
+        yield* play.click(button('Echo'))
+        yield* play.type(HtmlLocator.label('Text'), 'hi')
+        yield* play.click(button('Open channel'))
+        yield* play.click(button('Shout'))
+        yield* play.expect(Locator.text('echo: HI')).toExist()
+
+        // Reconnect keeps the session, its client, the channels area and every channel
+        // instance: the card keeps its Model rather than starting again from its config.
         yield* play.click(button('Reconnect'))
         yield* play.expect(Locator.text('Connecting…')).toExist()
         yield* play.expect(heading('Channels')).toExist()
+        yield* play.expect(Locator.text('echo: HI')).toExist()
         yield* play.expect(button('Echo')).toBeDisabled()
         assert.strictEqual(fake.clients.length, 1)
 

@@ -300,25 +300,30 @@ export const makeSession = (plugins: ReadonlyArray<ChannelPlugin>) => {
     view: (h, model) => {
       const gate = sessionGate(model)
 
+      // NOTE: the panel keeps a wrapper of its own so the channels section never shifts
+      // position when the panel comes and goes during a reconnect; a shift rebuilds the
+      // section and remounts every channel below it, closing their protocol channels.
       return h.div.class('contents').children(
-        model.status.connection === DXLinkConnectionState.CONNECTED &&
-          SessionPanel(h, {
-            maybeDetails: model.status.maybeDetails,
-            onReconnect: SessionMessage.ClickedReconnect(),
-            isChallenged: Option.isSome(gate.maybeChallenge),
-            authForm: Option.match(gate.maybeChallenge, {
-              onNone: () => [],
-              onSome: ({ isAuthorizing }) => [
-                AuthForm(h, {
-                  key: 'auth',
-                  props: { isAuthorizing },
-                  onEmit: {
-                    ReportedError: ({ error }) => SessionMessage.ReportedAuthError({ error }),
-                  },
-                }),
-              ],
-            }),
-          }),
+        h.div.class('contents').children(
+          model.status.connection === DXLinkConnectionState.CONNECTED &&
+            SessionPanel(h, {
+              maybeDetails: model.status.maybeDetails,
+              onReconnect: SessionMessage.ClickedReconnect(),
+              isChallenged: Option.isSome(gate.maybeChallenge),
+              authForm: Option.match(gate.maybeChallenge, {
+                onNone: () => [],
+                onSome: ({ isAuthorizing }) => [
+                  AuthForm(h, {
+                    key: 'auth',
+                    props: { isAuthorizing },
+                    onEmit: {
+                      ReportedError: ({ error }) => SessionMessage.ReportedAuthError({ error }),
+                    },
+                  }),
+                ],
+              }),
+            })
+        ),
         gate.hasChannelsArea &&
           h.section
             .attr('aria-label', 'Channels')
