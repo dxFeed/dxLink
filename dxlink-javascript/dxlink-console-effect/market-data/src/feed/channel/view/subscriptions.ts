@@ -23,15 +23,14 @@ import {
 } from '../../viewKit'
 import { FeedChannelMessage } from '../message'
 import type { ConfigurationForm, DataFormatChoice, SubscriptionsState } from '../model'
-import { activeEventType, displayedEvents, formToSubscription, rowsOf } from '../update'
+import { activeEventType, displayedEvents, formToSubscription } from '../update'
+import { FeedEventsTable } from './eventsTable'
 
 type H = Html.H<FeedChannelMessage>
 
-/**
- * How many rows of one event type are drawn. The table is plain HTML with no virtualization,
- * so a broad subscription is cut off here; every row is still counted, kept and copied.
- */
-export const MAX_RENDERED_ROWS = 500
+/** The rows of an event type that has none, and the fields of one with no negotiated order. */
+const NO_ROWS: Readonly<Record<string, Feed.FeedEvent>> = {}
+const NO_FIELDS: ReadonlyArray<string> = []
 
 const SUBSCRIPTION_KINDS: ReadonlyArray<Feed.SubscriptionKind> = [
   'Regular',
@@ -352,42 +351,6 @@ const SubscriptionSection = (h: H, state: SubscriptionsState) => {
   )
 }
 
-const EventsTableView = (
-  h: H,
-  rows: ReadonlyArray<Readonly<{ key: string; event: Feed.FeedEvent }>>,
-  columns: ReadonlyArray<string>
-) =>
-  h.table.class('w-full border-collapse text-left text-xs').children(
-    h.thead
-      .class('sticky top-0 bg-zinc-100 dark:bg-zinc-800')
-      .children(
-        h.tr.children(
-          Array.map(columns, (column) =>
-            h.th
-              .key(column)
-              .attr('scope', 'col')
-              .class('px-2 py-1.5 font-semibold whitespace-nowrap')
-              .children(column)
-          )
-        )
-      ),
-    h.tbody.children(
-      Array.map(rows, ({ key, event }) =>
-        h.tr
-          .key(key)
-          .class(`border-t ${Kit.DIVIDER_CLASS} hover:bg-zinc-50 dark:hover:bg-zinc-800/50`)
-          .children(
-            Array.map(columns, (column) =>
-              h.td
-                .key(column)
-                .class('px-2 py-1 font-mono whitespace-nowrap')
-                .children(Feed.formatCell(event[column]))
-            )
-          )
-      )
-    )
-  )
-
 /** Received events: one tab per event type, one row per symbol and source. */
 export const EventsSection = (h: H, state: SubscriptionsState) => {
   const events = displayedEvents(state)
@@ -421,11 +384,6 @@ export const EventsSection = (h: H, state: SubscriptionsState) => {
       ),
     onSome: (active) => {
       const types = Record.keys(events)
-      const rows = rowsOf(events, active)
-      const columns = Feed.buildColumns(
-        Array.map(rows, (row) => row.event),
-        Option.getOrElse(Record.get(state.applied.eventFields, active), () => [])
-      )
 
       return Tabs(h, {
         props: {
@@ -449,7 +407,9 @@ export const EventsSection = (h: H, state: SubscriptionsState) => {
                   Array.map(types, (type) =>
                     tabs
                       .tab({ element: h.button.key(type).class(TAB_CLASS), value: type })
-                      .children(`${type} (${rowsOf(events, type).length})`)
+                      .children(
+                        `${type} (${Option.match(Record.get(events, type), { onNone: () => 0, onSome: Record.size })})`
+                      )
                   )
                 ),
               h.div.class('flex shrink-0 gap-1').children(
@@ -466,18 +426,20 @@ export const EventsSection = (h: H, state: SubscriptionsState) => {
                 })
               )
             ),
-            tabs
-              .panel({
-                element: h.div.class(`h-72 overflow-auto rounded-md border ${Kit.DIVIDER_CLASS}`),
-                value: active,
+            tabs.panel({ element: h.div, value: active })?.children(
+              // NOTE: the rows are handed over as the very object the Model holds, and the
+              // negotiated fields likewise, so the table draws again only when they change.
+              FeedEventsTable(h, {
+                props: {
+                  type: active,
+                  rows: Option.getOrElse(Record.get(events, active), () => NO_ROWS),
+                  negotiated: Option.getOrElse(
+                    Record.get(state.applied.eventFields, active),
+                    () => NO_FIELDS
+                  ),
+                },
               })
-              ?.children(EventsTableView(h, Array.take(rows, MAX_RENDERED_ROWS), columns)),
-            rows.length > MAX_RENDERED_ROWS &&
-              h.p
-                .class(`text-xs ${Kit.MUTED_TEXT_CLASS}`)
-                .children(
-                  `Showing the first ${MAX_RENDERED_ROWS} of ${rows.length} rows; Copy as JSON includes all of them.`
-                )
+            )
           ),
       })
     },

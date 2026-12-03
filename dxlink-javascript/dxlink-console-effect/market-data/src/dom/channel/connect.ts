@@ -1,5 +1,5 @@
 import { UiSchema } from 'effect/ui'
-import { Array, Duration, Effect, Option, Queue, Schema, type Scope, Stream, pipe } from 'effect'
+import { Array, Duration, Effect, Option, Schema, type Scope, Stream, pipe } from 'effect'
 
 import {
   DXLinkChannelState,
@@ -12,34 +12,26 @@ import {
 } from '@dxfeed/dxlink-api'
 import {
   type ChannelConnect,
-  type ChannelHandles,
   DxLinkClient,
   describeChannelParameters,
   reportError,
 } from '@dxfeed/dxlink-console-effect-core'
 
 import { ChannelFailure, attempt } from '../../lib/failure'
+import { type LiveBuffer, makeLiveBuffer, mergeAll } from '../../lib/liveBuffer'
 import { Book, Config, Ladder } from '../domain'
 import { reportFailure } from '../failure'
-import { type DomHandle, DomHandles } from '../service'
+import { DomHandle } from '../service'
 import { DomChannelMessage } from './message'
 import { ChannelState } from './model'
 
 type Emit = (message: DomChannelMessage) => void
 
-/** The card a live DOM channel is opened for: its id, and the config it was opened with. */
-export type DomTarget = Readonly<{ channelId: string; config: Config.DomConfig }>
-
 /** What the live side of a card starts from: `None` when the card's config could not be read. */
-export type DomLive = Readonly<{
-  channelId: string
-  maybeConfig: Option.Option<Config.DomConfig>
-}>
+export type DomLive = Readonly<{ maybeConfig: Option.Option<Config.DomConfig> }>
 
 /** How long events are gathered before they are let through (~10 fps). */
 const FLUSH_INTERVAL = Duration.millis(100)
-
-const MAX_BATCH_SIZE = 4096
 
 /** What a live DOM channel reports through its listeners, before it becomes a Message. */
 export const DomEvent = UiSchema.TaggedEnum({
@@ -50,22 +42,35 @@ export const DomEvent = UiSchema.TaggedEnum({
 })
 export type DomEvent = typeof DomEvent.Type
 
+const isClosure = (event: DomEvent): boolean =>
+  event._tag === 'ChangedState' && event.channelState === DXLinkChannelState.CLOSED
+
 /**
- * Drop every snapshot that a later snapshot replaces.
+ * Fold one event into those waiting for the next batch: a snapshot replaces the one waiting
+ * before it, if any, and takes its place at the end.
  *
  * A snapshot is a full replacement of the book, so within one batch only the last one can
- * ever be seen. Everything else keeps its place and its order.
+ * ever be seen, and at most one waits. Everything else — state and configuration changes,
+ * errors — keeps its place and its order. Nothing joins once the protocol closed the channel:
+ * nothing after its closure is let through, and a later snapshot must not take the place of
+ * the last book before it.
  */
+export const mergeDomEvent = (pending: Array<DomEvent>, event: DomEvent): void => {
+  if (pending.some(isClosure)) {
+    return
+  }
+  if (event._tag === 'Snapshot') {
+    const previous = pending.findIndex((waiting) => waiting._tag === 'Snapshot')
+    if (previous !== -1) {
+      pending.splice(previous, 1)
+    }
+  }
+  pending.push(event)
+}
+
+/** The events one batch lets through: {@link mergeDomEvent} applied to each in turn. */
 export const coalesceSnapshots = (events: ReadonlyArray<DomEvent>): ReadonlyArray<DomEvent> =>
-  Array.filter(
-    events,
-    (event, index) =>
-      event._tag !== 'Snapshot' ||
-      pipe(
-        Array.drop(events, index + 1),
-        Array.every((later) => later._tag !== 'Snapshot')
-      )
-  )
+  mergeAll(events, mergeDomEvent)
 
 const toMessage = (event: DomEvent): Effect.Effect<DomChannelMessage> =>
   DomEvent.match(event, {
@@ -80,31 +85,37 @@ const toMessage = (event: DomEvent): Effect.Effect<DomChannelMessage> =>
       ),
   })
 
+/** Where a channel's listeners leave their events: the latest snapshot wins. */
+export const makeDomBuffer: Effect.Effect<LiveBuffer<DomEvent>> = makeLiveBuffer(mergeDomEvent)
+
 /**
- * Emit what a live channel reports, for as long as this Effect runs.
+ * Emit what a live channel reports, for as long as this Effect runs, up to its closure.
  *
- * Events are gathered for {@link FLUSH_INTERVAL} and snapshots coalesced to the latest, so a
- * busy book updates the Model about ten times a second however fast the server sends. An
- * error is stamped with the time its batch is let through.
+ * Events are gathered for {@link FLUSH_INTERVAL}, with the snapshots already coalesced to the
+ * latest as they arrived, so a busy book updates the Model about ten times a second however
+ * fast the server sends, and holds one book in between. An error is stamped with the time its
+ * batch is let through.
  */
-export const forwardEvents = (queue: Queue.Dequeue<DomEvent>, emit: Emit): Effect.Effect<void> =>
+export const forwardEvents = (events: LiveBuffer<DomEvent>, emit: Emit): Effect.Effect<void> =>
   pipe(
-    Stream.fromQueue(queue),
-    Stream.takeUntil(
-      (event) => event._tag === 'ChangedState' && event.channelState === DXLinkChannelState.CLOSED
-    ),
-    Stream.groupedWithin(MAX_BATCH_SIZE, FLUSH_INTERVAL),
-    Stream.map(coalesceSnapshots),
+    events.batches(FLUSH_INTERVAL),
     Stream.flattenIterable,
+    Stream.takeUntil(isClosure),
     Stream.mapEffect(toMessage),
     Stream.runForEach((message) => Effect.sync(() => emit(message)))
   )
+
+/** A live DOM channel and the way to stop listening to it. */
+export type ListenedDom = Readonly<{
+  dom: DXLinkDepthOfMarket
+  detach: () => void
+}>
 
 /**
  * Stop listening to a live channel and close it. The channel is closed even when removing a
  * listener throws.
  */
-const release = Effect.fnUntraced(function* ({ dom, detach }: DomHandle) {
+const release = Effect.fnUntraced(function* ({ dom, detach }: ListenedDom) {
   const detached = yield* Effect.exit(attempt(detach))
   yield* attempt(() => dom.close())
 
@@ -113,7 +124,7 @@ const release = Effect.fnUntraced(function* ({ dom, detach }: DomHandle) {
 
 /** A live channel that is being listened to, and what it said about itself when it opened. */
 export type OpenedDom = Readonly<{
-  handle: DomHandle
+  handle: ListenedDom
   succeeded: Extract<DomChannelMessage, { _tag: 'SucceededOpenDomChannel' }>
 }>
 
@@ -130,7 +141,7 @@ export type OpenedDom = Readonly<{
 export const openDom = Effect.fnUntraced(function* (
   client: DXLinkClient,
   config: Config.DomConfig,
-  events: Queue.Enqueue<DomEvent>
+  events: LiveBuffer<DomEvent>
 ): Effect.fn.Return<OpenedDom, ChannelFailure> {
   const dom = yield* attempt(
     () =>
@@ -150,23 +161,22 @@ export const openDom = Effect.fnUntraced(function* (
     bids: ReadonlyArray<DepthOfMarketOrder>,
     asks: ReadonlyArray<DepthOfMarketOrder>
   ) => {
-    Queue.offerUnsafe(
-      events,
+    events.offer(
       DomEvent.Snapshot({
         snapshot: { time, bids: Book.toOrders(bids), asks: Book.toOrders(asks) },
       })
     )
   }
   const handleConfig = (applied: DepthOfMarketConfig) => {
-    Queue.offerUnsafe(events, DomEvent.ChangedConfig({ applied: Config.toAppliedConfig(applied) }))
+    events.offer(DomEvent.ChangedConfig({ applied: Config.toAppliedConfig(applied) }))
   }
   const handleState = (channelState: DXLinkChannelState) => {
-    Queue.offerUnsafe(events, DomEvent.ChangedState({ channelState }))
+    events.offer(DomEvent.ChangedState({ channelState }))
   }
   const handleError = (error: DXLinkError) => {
-    Queue.offerUnsafe(events, DomEvent.Failed({ type: error.type, message: error.message }))
+    events.offer(DomEvent.Failed({ type: error.type, message: error.message }))
   }
-  const handle: DomHandle = {
+  const handle: ListenedDom = {
     dom,
     detach: () => {
       dom.removeSnapshotListener(handleSnapshot)
@@ -196,19 +206,23 @@ export const openDom = Effect.fnUntraced(function* (
 /**
  * Hold a live channel for the lifetime of the scope.
  *
- * While the scope is open the handle is registered under the card's id, where the Commands
- * of the channel find it. When the scope closes the handle is removed, its listeners are
- * detached and the protocol channel is closed. A channel that fails to open registers nothing.
+ * While the scope is open the channel is in the card's {@link DomHandle}, where the Commands
+ * of the card find it. When the scope closes the slot is emptied first, then the listeners
+ * are detached and the protocol channel is closed. A channel that fails to open publishes
+ * nothing.
  */
-export const acquireHandle = <Acquired extends Readonly<{ handle: DomHandle }>, E>(
-  handles: ChannelHandles<DomHandle>,
-  channelId: string,
-  open: Effect.Effect<Acquired, E>
-): Effect.Effect<Acquired, E, Scope.Scope> =>
-  Effect.acquireRelease(
-    Effect.tap(open, ({ handle }) => handles.put(channelId, handle)),
-    ({ handle }) => Effect.andThen(handles.take(channelId), Effect.ignore(release(handle)))
+export const acquireHandle = Effect.fnUntraced(function* <
+  Acquired extends Readonly<{ handle: ListenedDom }>,
+  E,
+>(open: Effect.Effect<Acquired, E>): Effect.fn.Return<Acquired, E, Scope.Scope | DomHandle> {
+  const slot = yield* DomHandle
+  const acquired = yield* Effect.acquireRelease(open, ({ handle }) =>
+    Effect.ignore(release(handle))
   )
+  yield* slot.publish(acquired.handle.dom)
+
+  return acquired
+})
 
 const emitFailedOpen = (failure: ChannelFailure, emit: Emit): Effect.Effect<void> =>
   Effect.map(reportFailure(failure), (error) => {
@@ -222,16 +236,11 @@ const emitFailedOpen = (failure: ChannelFailure, emit: Emit): Effect.Effect<void
 export const connectWith = Effect.fn('connectWith')(
   function* (
     client: DXLinkClient,
-    channel: DomTarget,
+    config: Config.DomConfig,
     emit: Emit
-  ): Effect.fn.Return<void, ChannelFailure, Scope.Scope | DomHandles> {
-    const handles = yield* DomHandles
-    const events = yield* Queue.unbounded<DomEvent>()
-    const opened = yield* acquireHandle(
-      handles,
-      channel.channelId,
-      openDom(client, channel.config, events)
-    )
+  ): Effect.fn.Return<void, ChannelFailure, Scope.Scope | DomHandle> {
+    const events = yield* makeDomBuffer
+    const opened = yield* acquireHandle(openDom(client, config, events))
 
     emit(opened.succeeded)
     if (opened.succeeded.channelState !== DXLinkChannelState.CLOSED) {
@@ -248,11 +257,11 @@ export const connectWith = Effect.fn('connectWith')(
  * Opens the protocol channel the card was created for and reports the result as
  * `SucceededOpenDomChannel` or `FailedOpenDomChannel`. From then until the scope closes it
  * emits what the channel reports — snapshots, state and configuration changes, errors — in
- * batches, and keeps the channel registered in {@link DomHandles}. Closing the scope closes
+ * batches, and keeps the channel in the card's {@link DomHandle}. Closing the scope closes
  * the protocol channel.
  */
-export const connect: ChannelConnect<DomLive, DomChannelMessage, DomHandles | DxLinkClient> = (
-  { channelId, maybeConfig },
+export const connect: ChannelConnect<DomLive, DomChannelMessage, DomHandle | DxLinkClient> = (
+  { maybeConfig },
   emit
 ) =>
   Option.match(maybeConfig, {
@@ -262,7 +271,5 @@ export const connect: ChannelConnect<DomLive, DomChannelMessage, DomHandles | Dx
         emit
       ),
     onSome: (config) =>
-      Effect.flatMap(Effect.service(DxLinkClient), (client) =>
-        connectWith(client, { channelId, config }, emit)
-      ),
+      Effect.flatMap(Effect.service(DxLinkClient), (client) => connectWith(client, config, emit)),
   })

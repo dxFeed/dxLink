@@ -3,23 +3,22 @@ import { Command } from 'effect/ui'
 import { Effect, Layer, MutableRef, Option, Schema } from 'effect'
 
 import { type DXLinkFeed, type FeedContract, FeedDataFormat } from '@dxfeed/dxlink-api'
-import type { ChannelHandles } from '@dxfeed/dxlink-console-effect-core'
 
 import { ChannelFailure, attempt, describeCause } from '../../lib/failure'
 import { Feed } from '../domain'
 import { reportFailure } from '../live/failure'
-import { type FeedHandle, FeedHandles } from '../live/service'
+import { FeedHandle, type LiveFeed } from '../live/service'
 import { FeedChannelMessage } from './message'
 import { CandleSubscription, DataFormatChoice } from './model'
 
-type Handles = ChannelHandles<FeedHandle>
+type Slot = FeedHandle['Service']
 
-/** The channel's live handle. A channel without one cannot be acted on, which is a failure. */
-const liveHandle = (
-  handles: Handles,
-  channelId: string
-): Effect.Effect<FeedHandle, ChannelFailure> =>
-  Effect.flatMap(handles.get(channelId), (maybeHandle) =>
+/**
+ * The live objects of the card that issued the Command. A card without them cannot be acted
+ * on, which is a failure.
+ */
+const liveHandle = (slot: Slot): Effect.Effect<LiveFeed, ChannelFailure> =>
+  Effect.flatMap(slot.get, (maybeHandle) =>
     Effect.mapError(
       Effect.fromOption(maybeHandle),
       () => new ChannelFailure({ message: 'The channel has no live feed behind it' })
@@ -27,11 +26,10 @@ const liveHandle = (
   )
 
 const withFeed = <A>(
-  handles: Handles,
-  channelId: string,
+  slot: Slot,
   act: (feed: DXLinkFeed<FeedContract.AUTO>) => A
 ): Effect.Effect<A, ChannelFailure> =>
-  Effect.flatMap(liveHandle(handles, channelId), (handle) =>
+  Effect.flatMap(liveHandle(slot), (handle) =>
     handle._tag === 'Feed'
       ? attempt(() => act(handle.feed))
       : Effect.fail(
@@ -42,11 +40,10 @@ const withFeed = <A>(
   )
 
 const withCandles = <A>(
-  handles: Handles,
-  channelId: string,
-  act: (handle: Extract<FeedHandle, { _tag: 'Candles' }>) => A
+  slot: Slot,
+  act: (handle: Extract<LiveFeed, { _tag: 'Candles' }>) => A
 ): Effect.Effect<A, ChannelFailure> =>
-  Effect.flatMap(liveHandle(handles, channelId), (handle) =>
+  Effect.flatMap(liveHandle(slot), (handle) =>
     handle._tag === 'Candles'
       ? attempt(() => act(handle))
       : Effect.fail(
@@ -57,15 +54,15 @@ const withCandles = <A>(
   )
 
 export class AddSubscription extends Command.Service<AddSubscription>()('feed/AddSubscription', {
-  args: { channelId: Schema.String, subscription: Feed.FeedSubscription },
+  args: { subscription: Feed.FeedSubscription },
   success: FeedChannelMessage,
 }) {
   static readonly layer = this.toLayer(
     Effect.map(
-      Effect.service(FeedHandles),
-      (handles) =>
-        ({ channelId, subscription }) =>
-          withFeed(handles, channelId, (feed) => {
+      Effect.service(FeedHandle),
+      (slot) =>
+        ({ subscription }) =>
+          withFeed(slot, (feed) => {
             feed.addSubscriptions([Feed.toProtocolSubscription(subscription)])
           }).pipe(
             Effect.as(FeedChannelMessage.SucceededAddSubscription({ subscription })),
@@ -81,16 +78,16 @@ export class AddSubscription extends Command.Service<AddSubscription>()('feed/Ad
 export class RemoveSubscription extends Command.Service<RemoveSubscription>()(
   'feed/RemoveSubscription',
   {
-    args: { channelId: Schema.String, subscription: Feed.FeedSubscription },
+    args: { subscription: Feed.FeedSubscription },
     success: FeedChannelMessage,
   }
 ) {
   static readonly layer = this.toLayer(
     Effect.map(
-      Effect.service(FeedHandles),
-      (handles) =>
-        ({ channelId, subscription }) =>
-          withFeed(handles, channelId, (feed) => {
+      Effect.service(FeedHandle),
+      (slot) =>
+        ({ subscription }) =>
+          withFeed(slot, (feed) => {
             feed.removeSubscriptions([Feed.toProtocolSubscription(subscription)])
           }).pipe(
             Effect.as(
@@ -110,24 +107,22 @@ export class RemoveSubscription extends Command.Service<RemoveSubscription>()(
 export class ClearSubscriptions extends Command.Service<ClearSubscriptions>()(
   'feed/ClearSubscriptions',
   {
-    args: { channelId: Schema.String },
     success: FeedChannelMessage,
   }
 ) {
   static readonly layer = this.toLayer(
     Effect.map(
-      Effect.service(FeedHandles),
-      (handles) =>
-        ({ channelId }) =>
-          withFeed(handles, channelId, (feed) => {
-            feed.clearSubscriptions()
-          }).pipe(
-            Effect.as(FeedChannelMessage.SucceededClearSubscriptions()),
-            Effect.catchTag(
-              'ChannelFailure',
-              reportFailure((error) => FeedChannelMessage.FailedClearSubscriptions({ error }))
-            )
+      Effect.service(FeedHandle),
+      (slot) => () =>
+        withFeed(slot, (feed) => {
+          feed.clearSubscriptions()
+        }).pipe(
+          Effect.as(FeedChannelMessage.SucceededClearSubscriptions()),
+          Effect.catchTag(
+            'ChannelFailure',
+            reportFailure((error) => FeedChannelMessage.FailedClearSubscriptions({ error }))
           )
+        )
     )
   )
 }
@@ -157,7 +152,6 @@ const parseAggregationPeriod = (
 /** Send the requested configuration; every empty part is left to the server's default. */
 export class ConfigureFeed extends Command.Service<ConfigureFeed>()('feed/ConfigureFeed', {
   args: {
-    channelId: Schema.String,
     aggregationPeriod: Schema.String,
     dataFormat: DataFormatChoice,
     rows: Schema.Array(Feed.EventFieldRow),
@@ -166,11 +160,11 @@ export class ConfigureFeed extends Command.Service<ConfigureFeed>()('feed/Config
 }) {
   static readonly layer = this.toLayer(
     Effect.map(
-      Effect.service(FeedHandles),
-      (handles) =>
-        ({ channelId, aggregationPeriod, dataFormat, rows }) =>
+      Effect.service(FeedHandle),
+      (slot) =>
+        ({ aggregationPeriod, dataFormat, rows }) =>
           Effect.flatMap(parseAggregationPeriod(aggregationPeriod), (maybeAggregationPeriod) =>
-            withFeed(handles, channelId, (feed) => {
+            withFeed(slot, (feed) => {
               feed.configure({
                 ...Option.match(maybeAggregationPeriod, {
                   onNone: () => ({}),
@@ -207,7 +201,6 @@ export class SetCandleSubscription extends Command.Service<SetCandleSubscription
   'feed/SetCandleSubscription',
   {
     args: {
-      channelId: Schema.String,
       generation: Schema.Finite,
       subscription: CandleSubscription,
     },
@@ -216,10 +209,10 @@ export class SetCandleSubscription extends Command.Service<SetCandleSubscription
 ) {
   static readonly layer = this.toLayer(
     Effect.map(
-      Effect.service(FeedHandles),
-      (handles) =>
-        ({ channelId, generation, subscription }) =>
-          withCandles(handles, channelId, (handle) => {
+      Effect.service(FeedHandle),
+      (slot) =>
+        ({ generation, subscription }) =>
+          withCandles(slot, (handle) => {
             MutableRef.set(handle.generation, generation)
             handle.candles.setSubscription(subscription)
           }).pipe(
@@ -262,7 +255,10 @@ export class CopyEvents extends Command.Service<CopyEvents>()('feed/CopyEvents',
   )
 }
 
-/** Every FEED Command that acts on a live channel, over the handles they find it in. */
+/**
+ * Every FEED Command that acts on a live channel, over the card's {@link FeedHandle} they find
+ * it in. Provide it with that slot, once per card.
+ */
 export const feedCommandsLayer = Layer.mergeAll(
   AddSubscription.layer,
   RemoveSubscription.layer,

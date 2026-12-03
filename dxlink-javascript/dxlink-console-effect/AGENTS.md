@@ -19,7 +19,7 @@ This directory is the dxLink debug console on Effect UI: four packages — `core
 - The packages are consumed as source. Tailwind class names must be literal strings in a file
   under a package's `src`, which `app/src/styles.css` names as a source.
 - A Model, props, message or event holds plain JSON-like data only: no `undefined` property
-  values, no `NaN`, no class instances. A dxLink object belongs in a `ChannelHandles` service;
+  values, no `NaN`, no class instances. A dxLink object belongs in its card's `ChannelHandleSlot`;
   what it reports is mapped to plain data in the Command or Stream that observes it.
 - Reusable functions that return an Effect are `Effect.fn('name')`, or `Effect.fnUntraced` on
   hot paths such as a channel's event batching; never a plain function wrapping `Effect.gen`.

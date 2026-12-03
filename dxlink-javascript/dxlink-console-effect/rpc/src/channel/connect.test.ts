@@ -4,7 +4,7 @@ import { TestClock } from 'effect/testing'
 
 import { type CallEvent, unknownFailure } from '../call'
 import type { Config } from '../request'
-import { REGISTRY_NOT_RETAINED, RpcHandles } from '../service'
+import { REGISTRY_NOT_RETAINED, RpcHandle } from '../service'
 import { loadRegistry, rpcTestLayer } from '../testing.fixture'
 import {
   type CallChannel,
@@ -15,7 +15,7 @@ import {
 } from './connect'
 import { RpcChannelMessage } from './message'
 
-const channel = (channelId: string, registryId: number): CallChannel => {
+const channel = (registryId: number): CallChannel => {
   const config: Config = {
     registryId,
     serviceName: 'demo.v1.OrderService',
@@ -29,7 +29,7 @@ const channel = (channelId: string, registryId: number): CallChannel => {
     requestTemplate: '{}',
   }
 
-  return { channelId, maybeConfig: Option.some(config) }
+  return { maybeConfig: Option.some(config) }
 }
 
 /**
@@ -85,37 +85,37 @@ const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))
 
 describe('connect', () => {
   it.effect(
-    'files the call while the scope is open, and stops and removes it when the scope closes',
+    "publishes the call in the card's slot while the scope is open, and clears and stops it when the scope closes",
     () =>
       Effect.gen(function* () {
         const { transport, log } = makeTransport()
         const messages: Array<RpcChannelMessage> = []
-        const handles = yield* RpcHandles
+        const slot = yield* RpcHandle
         const registryId = yield* loadRegistry
         const scope = yield* Scope.make()
 
         yield* Effect.forkIn(
           Effect.scoped(
-            makeConnect(transport)(channel('1', registryId), (message) => {
+            makeConnect(transport)(channel(registryId), (message) => {
               messages.push(message)
             })
           ),
           scope,
           { startImmediately: true }
         )
-        const whileConnected = yield* handles.get('1')
+        const whileConnected = yield* slot.get
         const stoppedWhileConnected = log.stopped
         yield* Scope.close(scope, Exit.void)
 
         assert.isTrue(Option.isSome(whileConnected))
         assert.strictEqual(stoppedWhileConnected, 0)
-        assert.deepStrictEqual(yield* handles.get('1'), Option.none())
+        assert.deepStrictEqual(yield* slot.get, Option.none())
         assert.deepStrictEqual(log, { started: 1, stopped: 1 })
         assert.strictEqual(messages.length, 1)
         const [opened] = messages
         assert.isTrue(opened?._tag === 'SucceededOpenCall')
         assert.deepStrictEqual(
-          opened?._tag === 'SucceededOpenCall' ? decodeJson(opened.sent.json) : undefined,
+          opened?._tag === 'SucceededOpenCall' ? decodeJson(opened.submitted.json) : undefined,
           { symbol: 'AAPL' }
         )
       }).pipe(Effect.provide(rpcTestLayer))
@@ -129,10 +129,10 @@ describe('connect', () => {
           const { transport, report, log } = makeTransport()
           const messages: Array<RpcChannelMessage> = []
           const registryId = yield* loadRegistry
-          const handles = yield* RpcHandles
+          const slot = yield* RpcHandle
           const worker = yield* Effect.forkScoped(
             Effect.scoped(
-              makeConnect(transport)(channel('1', registryId), (message) => {
+              makeConnect(transport)(channel(registryId), (message) => {
                 messages.push(message)
               })
             ),
@@ -150,28 +150,28 @@ describe('connect', () => {
             messages.map((message) => message._tag),
             ['SucceededOpenCall', 'ReceivedResponses', tag === 'Ended' ? 'EndedCall' : 'FailedCall']
           )
-          assert.deepStrictEqual(yield* handles.get('1'), Option.none())
+          assert.deepStrictEqual(yield* slot.get, Option.none())
           assert.strictEqual(log.stopped, 1)
         })
       ).pipe(Effect.provide(rpcTestLayer))
   )
 
-  it.effect('a stop that fails still removes the call, and closing the scope succeeds', () =>
+  it.effect('a stop that fails still clears the slot, and closing the scope succeeds', () =>
     Effect.gen(function* () {
       const { transport, log } = makeTransport({ stopFails: true })
-      const handles = yield* RpcHandles
+      const slot = yield* RpcHandle
       const registryId = yield* loadRegistry
       const scope = yield* Scope.make()
 
       yield* Effect.forkIn(
-        Effect.scoped(makeConnect(transport)(channel('1', registryId), () => undefined)),
+        Effect.scoped(makeConnect(transport)(channel(registryId), () => undefined)),
         scope,
         { startImmediately: true }
       )
       const closed = yield* Effect.exit(Scope.close(scope, Exit.void))
 
       assert.isTrue(Exit.isSuccess(closed))
-      assert.deepStrictEqual(yield* handles.get('1'), Option.none())
+      assert.deepStrictEqual(yield* slot.get, Option.none())
       assert.strictEqual(log.stopped, 1)
     }).pipe(Effect.provide(rpcTestLayer))
   )
@@ -182,11 +182,11 @@ describe('connect', () => {
       Effect.gen(function* () {
         const { transport, log } = makeTransport()
         const messages: Array<RpcChannelMessage> = []
-        const handles = yield* RpcHandles
+        const slot = yield* RpcHandle
         yield* loadRegistry
 
         yield* Effect.scoped(
-          makeConnect(transport)(channel('1', 42), (message) => {
+          makeConnect(transport)(channel(42), (message) => {
             messages.push(message)
           })
         )
@@ -197,7 +197,7 @@ describe('connect', () => {
           message: REGISTRY_NOT_RETAINED,
         })
         assert.strictEqual(log.started, 0)
-        assert.deepStrictEqual(yield* handles.get('1'), Option.none())
+        assert.deepStrictEqual(yield* slot.get, Option.none())
       }).pipe(Effect.provide(rpcTestLayer))
   )
 
@@ -207,7 +207,7 @@ describe('connect', () => {
       const messages: Array<RpcChannelMessage> = []
 
       yield* Effect.scoped(
-        makeConnect(transport)({ channelId: '1', maybeConfig: Option.none() }, (message) => {
+        makeConnect(transport)({ maybeConfig: Option.none() }, (message) => {
           messages.push(message)
         })
       )
@@ -222,25 +222,22 @@ describe('connect', () => {
   )
 
   it.effect(
-    'a call that cannot be started is reported as a failed open, and nothing is filed',
+    'a call that cannot be started is reported as a failed open, and nothing is published',
     () =>
       Effect.gen(function* () {
         const refusing = makeTransport({ startFails: true })
         const disconnected = makeTransport({ isConnected: false })
         const messages: Array<RpcChannelMessage> = []
-        const handles = yield* RpcHandles
+        const slot = yield* RpcHandle
         const registryId = yield* loadRegistry
         const scope = yield* Scope.make()
         const emit = (message: RpcChannelMessage) => {
           messages.push(message)
         }
 
-        yield* Scope.provide(makeConnect(refusing.transport)(channel('1', registryId), emit), scope)
-        yield* Scope.provide(
-          makeConnect(disconnected.transport)(channel('2', registryId), emit),
-          scope
-        )
-        const whileConnected = [yield* handles.get('1'), yield* handles.get('2')]
+        yield* Scope.provide(makeConnect(refusing.transport)(channel(registryId), emit), scope)
+        yield* Scope.provide(makeConnect(disconnected.transport)(channel(registryId), emit), scope)
+        const whileConnected = [yield* slot.get, yield* slot.get]
         yield* Scope.close(scope, Exit.void)
 
         assert.deepStrictEqual(
@@ -268,7 +265,7 @@ describe('connect', () => {
 
         yield* Effect.forkIn(
           Effect.scoped(
-            makeConnect(transport)(channel('1', registryId), (message) => {
+            makeConnect(transport)(channel(registryId), (message) => {
               messages.push(message)
             })
           ),
@@ -306,6 +303,7 @@ describe('toMessages', () => {
     assert.deepStrictEqual(
       toMessages(
         [
+          { _tag: 'Sent', throughSeq: 2 },
           { _tag: 'Response', json: 'a' },
           { _tag: 'Response', json: 'b' },
           { _tag: 'Failed', type: 'TIMEOUT', message: 'late' },
@@ -315,6 +313,7 @@ describe('toMessages', () => {
         '10:02'
       ),
       [
+        RpcChannelMessage.SentRequests({ throughSeq: 2 }),
         RpcChannelMessage.ReceivedResponses({
           responses: [
             { time: '10:02', json: 'a' },

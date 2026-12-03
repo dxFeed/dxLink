@@ -209,7 +209,10 @@ describe('lifecycle', () => {
     Effect.gen(function* () {
       const s = yield* channelStory(subscriptionsProps)
       s.send(FeedChannelMessage.ClickedCloseCard())
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
       assert.deepStrictEqual(
         s.model.lifecycle,
         Lifecycle.Closed({
@@ -233,7 +236,10 @@ describe('lifecycle', () => {
       const s = yield* channelStory(subscriptionsProps)
       const error = { type: 'CHANNEL_FAILED', message: 'Channel 1: boom', time: '12:00:00' }
       s.send(FeedChannelMessage.FailedConnector({ error }))
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
       assert.strictEqual(s.model.lifecycle._tag, 'Closed')
       assert.deepStrictEqual(errorMessagesOf(s.model), ['Channel 1: boom'])
       assert.deepStrictEqual(s.subscriptions, [])
@@ -293,9 +299,7 @@ describe('subscriptions', () => {
   it.effect('a subscription is listed once the feed accepted it', () =>
     Effect.gen(function* () {
       const s = yield* channelStory(subscriptionsProps)
-      submitOrder(s, 'NTV').expectExact(
-        AddSubscription.make({ channelId: '1', subscription: order('NTV') })
-      )
+      submitOrder(s, 'NTV').expectExact(AddSubscription.make({ subscription: order('NTV') }))
       assert.deepStrictEqual(subscriptionsOf(s.model), [])
       s.resolve(
         AddSubscription,
@@ -361,7 +365,7 @@ describe('subscriptions', () => {
         .send(FeedChannelMessage.UpdatedSubscriptionFromTime({ value: '5' }))
         .send(FeedChannelMessage.UpdatedSubscriptionSymbol({ value: 'AAPL' }))
         .send(FeedChannelMessage.SubmittedSubscription())
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: quote }))
+        .expectExact(AddSubscription.make({ subscription: quote }))
         .resolve(
           AddSubscription,
           FeedChannelMessage.SucceededAddSubscription({ subscription: quote })
@@ -382,7 +386,7 @@ describe('subscriptions', () => {
         .send(FeedChannelMessage.UpdatedSubscriptionSymbol({ value: 'AAPL{=d}' }))
         .send(FeedChannelMessage.UpdatedSubscriptionFromTime({ value: '12ab3' }))
         .send(FeedChannelMessage.SubmittedSubscription())
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: dailyCandle }))
+        .expectExact(AddSubscription.make({ subscription: dailyCandle }))
         .resolve(
           AddSubscription,
           FeedChannelMessage.SucceededAddSubscription({ subscription: dailyCandle })
@@ -396,7 +400,7 @@ describe('subscriptions', () => {
       const s = yield* channelStory(subscriptionsProps)
       addOrder(s, 'NTV')
         .send(FeedChannelMessage.ClickedRemoveSubscription({ key: 'Order#NTV:AAPL' }))
-        .expectExact(RemoveSubscription.make({ channelId: '1', subscription: order('NTV') }))
+        .expectExact(RemoveSubscription.make({ subscription: order('NTV') }))
       assert.deepStrictEqual(subscriptionsOf(s.model), [order('NTV')])
       s.resolve(
         RemoveSubscription,
@@ -425,7 +429,7 @@ describe('subscriptions', () => {
       const s = yield* channelStory(subscriptionsProps)
       addOrder(addOrder(s, 'NTV'), 'DEX')
         .send(FeedChannelMessage.ClickedClearSubscriptions())
-        .expectExact(ClearSubscriptions.make({ channelId: '1' }))
+        .expectExact(ClearSubscriptions.make())
         .resolve(ClearSubscriptions, FeedChannelMessage.SucceededClearSubscriptions())
       assert.deepStrictEqual(subscriptionsOf(s.model), [])
     })
@@ -464,7 +468,6 @@ describe('subscriptions', () => {
         .send(FeedChannelMessage.ClickedApplyConfiguration())
         .expectExact(
           ConfigureFeed.make({
-            channelId: '1',
             aggregationPeriod: '5',
             dataFormat: 'COMPACT',
             rows: [{ id: 1, type: 'Quote', fields: 'bidPrice, askPrice, bidSize, askSize' }],
@@ -634,7 +637,6 @@ describe('candle chart', () => {
         .send(FeedChannelMessage.SubmittedCandleSubscription())
         .expectExact(
           SetCandleSubscription.make({
-            channelId: '2',
             generation: 1,
             subscription: { symbol: 'AAPL{=d}', fromTime: 10 },
           })

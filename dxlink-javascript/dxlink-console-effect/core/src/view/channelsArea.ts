@@ -43,8 +43,16 @@ export const formatKindList = (labels: Array.NonEmptyReadonlyArray<string>): str
   return `${indefiniteArticle(Array.headNonEmpty(labels))} ${list} channel`
 }
 
-/** The heading of the channels area and an add-button per offered plugin. */
-export const ChannelsToolbar = (h: Html.H<ConsoleMessage>, offered: ReadonlyArray<ChannelPlugin>) =>
+/**
+ * The heading of the channels area and an add-button per offered plugin. The buttons are
+ * disabled while the client is not authorized, as through a reconnect: the open cards stay,
+ * but a new channel waits.
+ */
+export const ChannelsToolbar = (
+  h: Html.H<ConsoleMessage>,
+  offered: ReadonlyArray<ChannelPlugin>,
+  isAuthorized: boolean
+) =>
   h.div.class('flex flex-wrap items-center gap-2').children(
     h.h2.class('mr-2 text-xl font-bold').children('Channels'),
     Array.map(offered, (plugin) =>
@@ -53,6 +61,7 @@ export const ChannelsToolbar = (h: Html.H<ConsoleMessage>, offered: ReadonlyArra
           label: plugin.label,
           iconPath: plugin.iconPath,
           size: 'Small',
+          disabled: !isAuthorized,
           onClick: ConsoleMessage.ClickedAddChannel({ kind: plugin.kind }),
         })
       )

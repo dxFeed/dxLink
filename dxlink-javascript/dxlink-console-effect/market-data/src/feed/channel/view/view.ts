@@ -7,22 +7,29 @@ import { FeedChannelDef } from '../definition'
 import { FeedChannelMessage } from '../message'
 import { type FeedChannelModel, Lifecycle, View } from '../model'
 import { summarize } from '../summary'
-import { ChartView } from './chart'
+import { ChartView, ClosedChartView } from './chart'
 import { EventsSection, SubscriptionsView } from './subscriptions'
 
 type H = Html.H<FeedChannelMessage>
 
-/** What a closed channel leaves to read: the events it received, and no form to act on. */
+/**
+ * What a closed channel leaves to read — the events it received, or the candles it drew — and
+ * no form to act on. A card the user closed reads the same as a channel the server closed.
+ */
 const ClosedView = (h: H, model: FeedChannelModel) =>
   h.div.class('flex flex-col gap-4').children(
     Kit.Notice(h, 'The channel is closed and accepts no further input.', 'Neutral'),
     View.match(model.view, {
       Subscriptions: ({ state }) => EventsSection(h, state),
-      Chart: () => null,
+      Chart: ({ state }) => ClosedChartView(h, state),
     })
   )
 
-/** The body of a FEED card. The forms that act on the channel exist only while it is opened. */
+/**
+ * The body of a FEED card, drawn for an open card and a closed one alike. The forms that act
+ * on the channel exist only while it is opened; closing the card closes the channel, so a
+ * closed card shows its record.
+ */
 const FeedChannelBody = (h: H, model: FeedChannelModel) =>
   Lifecycle.match(model.lifecycle, {
     Opening: () => Kit.Notice(h, 'Opening the channel…', 'Neutral'),

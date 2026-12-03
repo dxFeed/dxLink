@@ -6,19 +6,24 @@ import { DXLinkChannelState, DXLinkWebSocketClient } from '@dxfeed/dxlink-api'
 import { DxLinkClient } from '@dxfeed/dxlink-console-effect-core'
 
 import { candleSeries } from './candles.fixture'
-import { FeedHandles } from '../live/service'
-import { type FeedTarget, acquireWired, coalesce, connect, connectWith } from './connect'
-import type { FeedChannelMessage } from './message'
+import { Feed } from '../domain'
+import { FeedHandle } from '../live/service'
+import {
+  type FeedSignal,
+  type PendingSignal,
+  acquireWired,
+  coalesce,
+  connect,
+  connectWith,
+  makeFeedBuffer,
+  mergeSignal,
+  pump,
+} from './connect'
+import { FeedChannelMessage } from './message'
 
-const subscriptionsChannel = (channelId: string): FeedTarget => ({
-  channelId,
-  config: { view: 'Subscriptions', feed: '', space: '' },
-})
+const subscriptionsChannel: Feed.FeedConfig = { view: 'Subscriptions', feed: '', space: '' }
 
-const chartChannel = (channelId: string): FeedTarget => ({
-  channelId,
-  config: { view: 'Chart', feed: '', space: '' },
-})
+const chartChannel: Feed.FeedConfig = { view: 'Chart', feed: '', space: '' }
 
 /** A real client that is not connected: channels opened on it queue what they are asked for. */
 const unconnectedClient = Effect.sync(() => new DXLinkWebSocketClient())
@@ -36,10 +41,10 @@ const connected = <Channel, During, After>(
   connect: (
     channel: Channel,
     emit: (message: FeedChannelMessage) => void
-  ) => Effect.Effect<void, never, Scope.Scope | FeedHandles>,
+  ) => Effect.Effect<void, never, Scope.Scope | FeedHandle>,
   channel: Channel,
-  whileConnected: Effect.Effect<During, never, FeedHandles>,
-  afterRelease: Effect.Effect<After, never, FeedHandles>
+  whileConnected: Effect.Effect<During, never, FeedHandle>,
+  afterRelease: Effect.Effect<After, never, FeedHandle>
 ) =>
   Effect.gen(function* () {
     const emitted: Array<FeedChannelMessage> = []
@@ -60,24 +65,24 @@ const connected = <Channel, During, After>(
     return { emitted, during, after }
   })
 
-const handleTagOf = (channelId: string) =>
-  Effect.gen(function* () {
-    const handles = yield* FeedHandles
-    const maybeHandle = yield* handles.get(channelId)
+/** What the card's slot holds: the kind of live object in it, if any. */
+const handleTag = Effect.gen(function* () {
+  const slot = yield* FeedHandle
+  const maybeHandle = yield* slot.get
 
-    return Option.map(maybeHandle, (handle) => handle._tag)
-  })
+  return Option.map(maybeHandle, (handle) => handle._tag)
+})
 
-it.layer(FeedHandles.layer, { buildPerTest: true })('connect', (it) => {
+it.layer(FeedHandle.layer, { buildPerTest: true })('connect', (it) => {
   it.effect(
     'a subscriptions channel holds its feed while connected and releases it with the scope',
     () =>
       Effect.gen(function* () {
         const result = yield* connected(
           connectWith(unconnectedClient),
-          subscriptionsChannel('feed-1'),
-          handleTagOf('feed-1'),
-          handleTagOf('feed-1')
+          subscriptionsChannel,
+          handleTag,
+          handleTag
         )
 
         expect(result.during).toEqual(Option.some('Feed'))
@@ -95,9 +100,9 @@ it.layer(FeedHandles.layer, { buildPerTest: true })('connect', (it) => {
       const session = Layer.succeed(DxLinkClient, new DXLinkWebSocketClient())
       const result = yield* connected(
         (channel, emit) => Effect.provide(connect(channel, emit), session),
-        { channelId: 'feed-session', maybeConfig: Option.some(subscriptionsChannel('').config) },
-        handleTagOf('feed-session'),
-        handleTagOf('feed-session')
+        { maybeConfig: Option.some(subscriptionsChannel) },
+        handleTag,
+        handleTag
       )
 
       expect(result.during).toEqual(Option.some('Feed'))
@@ -111,8 +116,8 @@ it.layer(FeedHandles.layer, { buildPerTest: true })('connect', (it) => {
       const session = Layer.succeed(DxLinkClient, new DXLinkWebSocketClient())
       const result = yield* connected(
         (channel, emit) => Effect.provide(connect(channel, emit), session),
-        { channelId: 'feed-unreadable', maybeConfig: Option.none() },
-        handleTagOf('feed-unreadable'),
+        { maybeConfig: Option.none() },
+        handleTag,
         Effect.void
       )
 
@@ -134,9 +139,9 @@ it.layer(FeedHandles.layer, { buildPerTest: true })('connect', (it) => {
     Effect.gen(function* () {
       const result = yield* connected(
         connectWith(unconnectedClient),
-        chartChannel('chart-1'),
-        handleTagOf('chart-1'),
-        handleTagOf('chart-1')
+        chartChannel,
+        handleTag,
+        handleTag
       )
 
       expect(result.during).toEqual(Option.some('Candles'))
@@ -149,16 +154,11 @@ it.layer(FeedHandles.layer, { buildPerTest: true })('connect', (it) => {
     Effect.gen(function* () {
       const subscriptions = yield* connected(
         connectWith(noClient),
-        subscriptionsChannel('feed-2'),
-        handleTagOf('feed-2'),
+        subscriptionsChannel,
+        handleTag,
         Effect.void
       )
-      const chart = yield* connected(
-        connectWith(noClient),
-        chartChannel('chart-3'),
-        handleTagOf('chart-3'),
-        Effect.void
-      )
+      const chart = yield* connected(connectWith(noClient), chartChannel, handleTag, Effect.void)
 
       expect(subscriptions.during).toEqual(Option.none())
       expect(subscriptions.emitted).toHaveLength(1)
@@ -179,10 +179,10 @@ it.layer(FeedHandles.layer, { buildPerTest: true })('connect', (it) => {
     Effect.gen(function* () {
       const result = yield* connected(
         connectWith(unconnectedClient),
-        subscriptionsChannel('feed-3'),
+        subscriptionsChannel,
         Effect.gen(function* () {
-          const handles = yield* FeedHandles
-          const maybeHandle = yield* handles.get('feed-3')
+          const slot = yield* FeedHandle
+          const maybeHandle = yield* slot.get
           yield* Effect.sync(() => {
             Option.map(maybeHandle, (handle) =>
               handle._tag === 'Feed' ? handle.feed.close() : undefined
@@ -230,6 +230,155 @@ describe('coalesce', () => {
       { _tag: 'Events', events: [quote] },
     ])
   })
+})
+
+describe('mergeSignal', () => {
+  const quote = (eventSymbol: string, bidPrice: number) => ({
+    eventType: 'Quote',
+    eventSymbol,
+    bidPrice,
+  })
+  const trade = (eventSymbol: string, price: number) => ({ eventType: 'Trade', eventSymbol, price })
+  const events = (...batch: ReadonlyArray<Record<string, string | number>>): FeedSignal => ({
+    _tag: 'Events',
+    events: batch,
+  })
+  const opened: FeedSignal = { _tag: 'State', state: DXLinkChannelState.OPENED }
+  const failed: FeedSignal = { _tag: 'Error', type: 'BAD_ACTION', message: 'no' }
+
+  it('a burst that updates the same rows waits as one event per row, the latest, in arrival order', () => {
+    const pending: Array<PendingSignal> = []
+    for (let tick = 0; tick < 1000; tick++) {
+      mergeSignal(pending, events(quote('AAPL', tick), trade('AAPL', tick)))
+      mergeSignal(pending, events(quote('MSFT', tick)))
+    }
+
+    expect(pending).toHaveLength(1)
+    expect(pending[0]?._tag === 'Events' && pending[0].byRow.size).toBe(3)
+    expect(
+      coalesce([events(quote('AAPL', 1), trade('AAPL', 1)), events(quote('AAPL', 2))])
+    ).toEqual([events(quote('AAPL', 2), trade('AAPL', 1))])
+  })
+
+  it('an event with a source is a row of its own beside the same symbol without one', () => {
+    const order = (source: string, size: number) => ({
+      eventType: 'Order',
+      eventSymbol: 'AAPL',
+      source,
+      size,
+    })
+
+    expect(coalesce([events(order('NTV', 1), order('DEX', 2), order('NTV', 3))])).toEqual([
+      events(order('NTV', 3), order('DEX', 2)),
+    ])
+  })
+
+  it('state changes and errors keep their order, and events do not cross them', () => {
+    expect(
+      coalesce([
+        events(quote('AAPL', 1)),
+        opened,
+        events(quote('AAPL', 2)),
+        failed,
+        events(quote('AAPL', 3)),
+        events(quote('AAPL', 4)),
+        failed,
+      ])
+    ).toEqual([
+      events(quote('AAPL', 1)),
+      opened,
+      events(quote('AAPL', 2)),
+      failed,
+      events(quote('AAPL', 4)),
+      failed,
+    ])
+  })
+
+  it('the table a coalesced batch builds is the table the whole batch would build', () => {
+    const batch = Array.from({ length: 300 }, (_, index) =>
+      index % 3 === 0 ? trade(`S${index % 7}`, index) : quote(`S${index % 11}`, index)
+    )
+    const signals = batch.map((event) => events(event))
+    const kept = coalesce(signals).flatMap((signal) =>
+      signal._tag === 'Events' ? signal.events.map(Feed.toFeedEvent) : []
+    )
+    const table = Feed.upsertEvents({}, batch.map(Feed.toFeedEvent))
+
+    expect(kept.length).toBeLessThan(batch.length)
+    expect(Feed.upsertEvents({}, kept)).toEqual(table)
+    expect(Object.keys(Feed.upsertEvents({}, kept))).toEqual(Object.keys(table))
+    expect(Object.keys(Feed.upsertEvents({}, kept)['Quote'] ?? {})).toEqual(
+      Object.keys(table['Quote'] ?? {})
+    )
+  })
+})
+
+describe('pump', () => {
+  it.effect('a burst within one window is one Message with the latest event of each row', () =>
+    Effect.gen(function* () {
+      const emitted: Array<FeedChannelMessage> = []
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* makeFeedBuffer
+          yield* Effect.forkScoped(
+            pump(signals, (message) => {
+              emitted.push(message)
+            })
+          )
+          yield* Effect.sync(() => {
+            for (let tick = 0; tick < 500; tick++) {
+              signals.offer({
+                _tag: 'Events',
+                events: [{ eventType: 'Quote', eventSymbol: 'AAPL', bidPrice: tick }],
+              })
+            }
+            signals.offer({ _tag: 'Error', type: 'BAD_ACTION', message: 'no' })
+          })
+          yield* flush
+        })
+      )
+
+      expect(emitted).toEqual([
+        FeedChannelMessage.ReceivedEvents({
+          events: [{ eventType: 'Quote', eventSymbol: 'AAPL', bidPrice: 499 }],
+        }),
+        {
+          _tag: 'ReportedChannelError',
+          error: { type: 'BAD_ACTION', message: 'no', time: expect.any(String) },
+        },
+      ])
+    })
+  )
+
+  it.effect('nothing after the protocol closed the channel is emitted', () =>
+    Effect.gen(function* () {
+      const emitted: Array<FeedChannelMessage> = []
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const signals = yield* makeFeedBuffer
+          yield* Effect.forkScoped(
+            pump(signals, (message) => {
+              emitted.push(message)
+            })
+          )
+          yield* Effect.sync(() => {
+            signals.offer({ _tag: 'State', state: DXLinkChannelState.CLOSED })
+            signals.offer({
+              _tag: 'Events',
+              events: [{ eventType: 'Quote', eventSymbol: 'AAPL', bidPrice: 1 }],
+            })
+          })
+          yield* flush
+        })
+      )
+
+      expect(emitted).toEqual([
+        FeedChannelMessage.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED }),
+      ])
+    })
+  )
 })
 
 describe('acquireWired', () => {

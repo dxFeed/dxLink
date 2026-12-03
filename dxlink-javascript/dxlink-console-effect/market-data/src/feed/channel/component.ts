@@ -3,7 +3,7 @@ import { Layer } from 'effect'
 
 import { channelLive, isChannelCardOpen } from '@dxfeed/dxlink-console-effect-core'
 
-import { FeedHandles } from '../live/service'
+import { FeedHandle } from '../live/service'
 import { copyEventsLayer, feedCommandsLayer } from './command'
 import { connect } from './connect'
 import { FeedChannelDef } from './definition'
@@ -12,7 +12,7 @@ import { initFeedChannel, needsConnection, update } from './update'
 import { FeedChannelView } from './view/view'
 
 /**
- * One FEED channel card, requiring its Commands and its handles: a subscriptions view with
+ * One FEED channel card, requiring its Commands and its live handle: a subscriptions view with
  * its events table, or a candle chart. For tests that provide their own Layers.
  */
 export const FeedChannelNoDeps = FeedChannelDef.make({
@@ -23,7 +23,7 @@ export const FeedChannelNoDeps = FeedChannelDef.make({
       needsConnection(model.lifecycle) &&
       channelLive({
         channelId: props.channelId,
-        channel: { channelId: props.channelId, maybeConfig: model.maybeConfig },
+        channel: { maybeConfig: model.maybeConfig },
         connect,
         onDefect: (error) => FeedChannelMessage.FailedConnector({ error }),
       }),
@@ -32,11 +32,13 @@ export const FeedChannelNoDeps = FeedChannelDef.make({
 })
 
 /**
- * One FEED channel card, with its Commands, the handles of the session's FEED channels and
- * the clipboard its events are copied to.
+ * One FEED channel card, with its Commands, its live handle and the clipboard its events are
+ * copied to. The handle and the Commands that read it are built once per card, so a Command
+ * acts on the channel of the card that issued it.
  */
 export const FeedChannel = FeedChannelNoDeps.pipe(
-  Component.provide(
-    Layer.merge(feedCommandsLayer.pipe(Layer.provideMerge(FeedHandles.layer)), copyEventsLayer)
-  )
+  Component.provide(feedCommandsLayer.pipe(Layer.provideMerge(FeedHandle.layer)), {
+    local: true,
+  }),
+  Component.provide(copyEventsLayer)
 )

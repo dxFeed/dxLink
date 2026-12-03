@@ -2,7 +2,7 @@ import type { View } from 'effect/ui'
 import type { Html } from 'effect/ui/html'
 import { Array, Option, Record, pipe } from 'effect'
 
-import { ChannelCard as ChannelCardState } from '../channel/card'
+import type { ChannelCard as ChannelCardState } from '../channel/card'
 import type { ChannelSummary } from '../channel/plugin'
 import { ErrorCenter } from './errorCenter'
 import {
@@ -51,7 +51,14 @@ export type ChannelCardOptions<M, C> = Readonly<{
   onClearErrors: M
   onRequestedOpenErrors: M
   onRequestedCloseErrors: M
-  /** The body of the card. */
+  /**
+   * The body of the card, drawn for an open card and for a closed one alike.
+   *
+   * For a closed card (`card._tag === 'Closed'`) pass a read-only record of what the channel
+   * received — its rows, its last snapshot, its log — and no control that acts on the channel:
+   * nothing that sends, subscribes or configures, since the channel is gone. Pass `null` when
+   * there is nothing worth keeping; the parameters and errors are still shown.
+   */
   children: C
 }>
 
@@ -60,9 +67,10 @@ export type ChannelCardOptions<M, C> = Readonly<{
  * icon, the title, the protocol channel id, the error list, the status chip and the collapse
  * and close buttons; the parameters the channel was opened with; then the channel's body.
  *
- * Closing does not remove the card: it stays as a header-only record marked "closed". A
- * collapsed card keeps its body in the page, hidden, so anything a channel draws imperatively
- * — a chart — survives being collapsed.
+ * Closing does not remove the card: it stays as a read-only record marked "closed", with its
+ * parameters, its error list (which can still be read and cleared), its body and the collapse
+ * button, but no close button. A collapsed card keeps its body in the page, hidden, so
+ * anything a channel draws imperatively — a chart — survives being collapsed.
  */
 export const ChannelCard = <M, C extends View.Children<M>>(
   h: Html.H<M>,
@@ -79,10 +87,7 @@ export const ChannelCard = <M, C extends View.Children<M>>(
   )
   const title = channelTitle(options.label, options.channelId)
   const isClosed = options.card._tag === 'Closed'
-  const isExpanded = ChannelCardState.match(options.card, {
-    Open: (card) => card.isExpanded,
-    Closed: () => false,
-  })
+  const isExpanded = options.card.isExpanded
   const parameters = Record.toEntries(summary.parameters)
 
   return h.section
@@ -92,55 +97,53 @@ export const ChannelCard = <M, C extends View.Children<M>>(
       h.header.class('flex items-center gap-3 p-4').children(
         IconTile(h, options.iconPath, isClosed),
         Heading(h, title, subheader, isClosed),
-        ChannelCardState.match(options.card, {
-          Closed: () => Chip(h, 'closed', 'Neutral'),
-          Open: ({ isErrorListOpen }) =>
-            h.div.class('flex items-center gap-1').children(
-              ErrorCenter(h, {
-                errors: summary.errors,
-                open: isErrorListOpen,
-                onRequestedOpen: options.onRequestedOpenErrors,
-                onRequestedClose: options.onRequestedCloseErrors,
-                onClear: options.onClearErrors,
-                scope: 'Channel',
-                size: 'Small',
-              }),
-              Option.match(summary.maybeStatus, {
+        h.div.class('flex items-center gap-1').children(
+          ErrorCenter(h, {
+            errors: summary.errors,
+            open: options.card.isErrorListOpen,
+            onRequestedOpen: options.onRequestedOpenErrors,
+            onRequestedClose: options.onRequestedCloseErrors,
+            onClear: options.onClearErrors,
+            scope: 'Channel',
+            size: 'Small',
+          }),
+          isClosed
+            ? Chip(h, 'closed', 'Neutral')
+            : Option.match(summary.maybeStatus, {
                 onNone: () => null,
                 onSome: (status) => Chip(h, status.label, status.tone),
               }),
-              IconButton(h, {
-                label: isExpanded ? 'Collapse' : 'Expand',
-                iconPath: ICON_CHEVRON_DOWN,
-                iconClass: isExpanded
-                  ? 'size-5 rotate-180 transition-transform'
-                  : 'size-5 transition-transform',
-                onClick: options.onToggle,
-              }),
-              IconButton(h, {
-                label: 'Close channel',
-                iconPath: ICON_CLOSE,
-                onClick: options.onClose,
-              })
-            ),
-        })
-      ),
-      !isClosed &&
-        h.div.class('px-4 pb-4', !isExpanded && 'hidden').children(
-          Array.match(parameters, {
-            onEmpty: () => null,
-            onNonEmpty: (entries) =>
-              h.ul.class('mb-4 flex flex-wrap gap-1').children(
-                Array.map(entries, ([key, text]) =>
-                  h.li
-                    .key(key)
-                    .class('max-w-full')
-                    .children(Chip(h, `${key}: ${text}`, 'Neutral'))
-                )
-              ),
+          IconButton(h, {
+            label: isExpanded ? 'Collapse' : 'Expand',
+            iconPath: ICON_CHEVRON_DOWN,
+            iconClass: isExpanded
+              ? 'size-5 rotate-180 transition-transform'
+              : 'size-5 transition-transform',
+            onClick: options.onToggle,
           }),
-          options.children
+          !isClosed &&
+            IconButton(h, {
+              label: 'Close channel',
+              iconPath: ICON_CLOSE,
+              onClick: options.onClose,
+            })
         )
+      ),
+      h.div.class('px-4 pb-4', !isExpanded && 'hidden').children(
+        Array.match(parameters, {
+          onEmpty: () => null,
+          onNonEmpty: (entries) =>
+            h.ul.class('mb-4 flex flex-wrap gap-1').children(
+              Array.map(entries, ([key, text]) =>
+                h.li
+                  .key(key)
+                  .class('max-w-full')
+                  .children(Chip(h, `${key}: ${text}`, 'Neutral'))
+              )
+            ),
+        }),
+        options.children
+      )
     )
 }
 

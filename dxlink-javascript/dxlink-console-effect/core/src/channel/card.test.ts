@@ -31,7 +31,7 @@ describe('channel card state', () => {
     })
   )
 
-  it.effect('a closed card cannot be expanded again, and stops its live work', () =>
+  it.effect('a closed card stops its live work, and expanding it never starts it again', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(EchoChannel, props)
       s.send(EchoChannelMessage.ClickedToggleCard())
@@ -39,9 +39,39 @@ describe('channel card state', () => {
         s.model.card,
         ChannelCard.Open({ isExpanded: false, isErrorListOpen: false })
       )
-      s.send(EchoChannelMessage.ClickedCloseCard()).send(EchoChannelMessage.ClickedToggleCard())
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      s.send(EchoChannelMessage.ClickedCloseCard())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: false, isErrorListOpen: false })
+      )
       assert.deepStrictEqual(s.subscriptions, [])
+      s.send(EchoChannelMessage.ClickedToggleCard())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
+      assert.deepStrictEqual(s.subscriptions, [])
+      s.send(EchoChannelMessage.ClickedToggleCard())
+      assert.deepStrictEqual(s.subscriptions, [])
+    })
+  )
+
+  it.effect("a closed card's error list still opens and clears", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(EchoChannel, props)
+      s.given((model: EchoChannelModel) => ({ ...model, errorLog: twoErrors }))
+        .send(EchoChannelMessage.ClickedCloseCard())
+        .send(EchoChannelMessage.RequestedOpenCardErrors())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: true })
+      )
+      s.send(EchoChannelMessage.ClickedClearCardErrors())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
+      assert.deepStrictEqual(s.model.errorLog.errors, [])
     })
   )
 
@@ -50,7 +80,10 @@ describe('channel card state', () => {
       const s = yield* Story.make(EchoChannel, props)
       const error = { type: 'CHANNEL_FAILED', message: 'Channel 1: failed', time: '12:00:00' }
       s.send(EchoChannelMessage.FailedConnector({ error }))
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
       assert.deepStrictEqual(s.model.errorLog.errors[0], { id: 1, ...error })
     })
   )
@@ -76,21 +109,52 @@ describe('channel card state', () => {
 })
 
 describe('Kit.ChannelCard', () => {
-  it.effect('closing a channel keeps its card as a record without a body', () =>
+  it.effect('closing a channel keeps its card as a read-only record', () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(EchoChannel, props)
       s.expect(HtmlLocator.role('heading', { name: 'Echo #1' }))
         .toExist()
         .expect(Locator.text('echo: hello there'))
         .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Shout' }))
+        .toExist()
         .click(HtmlLocator.role('button', { name: 'Close channel' }))
         .expect(Locator.text('closed'))
         .toExist()
         .expect(HtmlLocator.role('button', { name: 'Close channel' }))
         .toBeAbsent()
-        .expect(Locator.text('echo: hello there'))
-        .toBeAbsent()
         .expect(HtmlLocator.role('heading', { name: 'Echo #1' }))
+        .toExist()
+        .expect(Locator.text('text: hello there'))
+        .toExist()
+        .expect(Locator.text('echo: hello there'))
+        .toExist()
+        .expect(HtmlLocator.role('button', { name: 'Shout' }))
+        .toBeAbsent()
+        .click(HtmlLocator.role('button', { name: 'Collapse' }))
+        .expect(HtmlLocator.role('button', { name: 'Expand' }))
+        .toExist()
+    })
+  )
+
+  it.effect("a closed card's errors can be read and cleared", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(EchoChannel, props)
+      s.given((model: EchoChannelModel) => ({
+        ...model,
+        card: ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false }),
+        errorLog: twoErrors,
+      }))
+        .childEmit(
+          Popover,
+          PopoverEvents.RequestedOpen({ triggerId: null, reason: 'trigger-press' })
+        )
+        .expect(Locator.text('first failure'))
+        .toExist()
+        .click(HtmlLocator.role('button', { name: 'Clear' }))
+        .expect(HtmlLocator.role('button', { name: '2 errors' }))
+        .toBeAbsent()
+        .expect(Locator.text('closed'))
         .toExist()
     })
   )

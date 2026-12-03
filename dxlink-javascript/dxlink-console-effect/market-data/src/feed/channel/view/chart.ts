@@ -9,17 +9,66 @@ import { FeedChannelMessage } from '../message'
 import type { ActiveCandleSubscription, ChartState } from '../model'
 import { CandleChart } from './candleChart'
 
+type H = Html.H<FeedChannelMessage>
+
 const EMPTY_CANDLES: ActiveCandleSubscription['candles'] = []
 
-/** Candle subscription form over a chart that draws whatever the subscription delivers. */
-export const ChartView = (h: Html.H<FeedChannelMessage>, state: ChartState) => {
+/** What the chart says over itself while it has no candles to draw. */
+type EmptyChartText = Readonly<{ withoutSubscription: string; withSubscription: string }>
+
+/**
+ * The candles of the current subscription — a caption counting them and the chart drawing
+ * them — after the reason the chart could not draw them, if it failed.
+ */
+const CandlesSection = (h: H, state: ChartState, emptyText: EmptyChartText) => {
   const series = Option.getOrElse(state.maybeActive, () => ({
     generation: state.lastGeneration,
     candles: EMPTY_CANDLES,
   }))
   const candleCount = series.candles.length
 
-  return h.div.class('flex flex-col gap-4').children(
+  return [
+    Option.match(state.maybeChartError, {
+      onNone: () => null,
+      onSome: (reason) => Kit.Notice(h, reason, 'Danger'),
+    }),
+    h.div.class('flex flex-col gap-2').children(
+      h.p.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children(
+        Option.match(state.maybeActive, {
+          onNone: () => 'Set a subscription to load candles.',
+          onSome: ({ subscription }) =>
+            `${subscription.symbol} · ${candleCount} candle${candleCount === 1 ? '' : 's'}`,
+        })
+      ),
+      h.div.class('relative').children(
+        CandleChart(h)
+          .class('block h-[360px] w-full')
+          .series(series)
+          .on('chart-failure', (detail) => FeedChannelMessage.FailedDrawCandles(detail)),
+        candleCount === 0 &&
+          h.div
+            .class(
+              `absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-white dark:bg-zinc-900 ${Kit.DIVIDER_CLASS} ${Kit.MUTED_TEXT_CLASS}`
+            )
+            .children(
+              Kit.Icon(h, ICON_CANDLES, 'size-8'),
+              h.p
+                .class('text-sm')
+                .children(
+                  Option.isNone(state.maybeActive)
+                    ? emptyText.withoutSubscription
+                    : emptyText.withSubscription
+                )
+            )
+      ),
+      h.p.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children('Chart powered by DXCharts.')
+    ),
+  ]
+}
+
+/** Candle subscription form over a chart that draws whatever the subscription delivers. */
+export const ChartView = (h: H, state: ChartState) =>
+  h.div.class('flex flex-col gap-4').children(
     h.div.class('flex flex-col gap-3').children(
       h.h4.class('text-sm font-semibold').children('Candle subscription'),
       h.form
@@ -61,40 +110,20 @@ export const ChartView = (h: Html.H<FeedChannelMessage>, state: ChartState) => {
           )
         )
     ),
-    Option.match(state.maybeChartError, {
-      onNone: () => null,
-      onSome: (reason) => Kit.Notice(h, reason, 'Danger'),
-    }),
-    h.div.class('flex flex-col gap-2').children(
-      h.p.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children(
-        Option.match(state.maybeActive, {
-          onNone: () => 'Set a subscription to load candles.',
-          onSome: ({ subscription }) =>
-            `${subscription.symbol} · ${candleCount} candle${candleCount === 1 ? '' : 's'}`,
-        })
-      ),
-      h.div.class('relative').children(
-        CandleChart(h)
-          .class('block h-[360px] w-full')
-          .series(series)
-          .on('chart-failure', (detail) => FeedChannelMessage.FailedDrawCandles(detail)),
-        candleCount === 0 &&
-          h.div
-            .class(
-              `absolute inset-0 flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-white dark:bg-zinc-900 ${Kit.DIVIDER_CLASS} ${Kit.MUTED_TEXT_CLASS}`
-            )
-            .children(
-              Kit.Icon(h, ICON_CANDLES, 'size-8'),
-              h.p
-                .class('text-sm')
-                .children(
-                  Option.isNone(state.maybeActive)
-                    ? 'Subscribe to load candles.'
-                    : 'Loading candles…'
-                )
-            )
-      ),
-      h.p.class(`text-xs ${Kit.MUTED_TEXT_CLASS}`).children('Chart powered by DXCharts.')
-    )
+    ...CandlesSection(h, state, {
+      withoutSubscription: 'Subscribe to load candles.',
+      withSubscription: 'Loading candles…',
+    })
   )
-}
+
+/**
+ * What a closed chart channel leaves to read: the candles it last drew, and no form to ask
+ * for others.
+ */
+export const ClosedChartView = (h: H, state: ChartState) =>
+  h.div.class('flex flex-col gap-4').children(
+    ...CandlesSection(h, state, {
+      withoutSubscription: 'No candle subscription was set.',
+      withSubscription: 'No candles were received.',
+    })
+  )

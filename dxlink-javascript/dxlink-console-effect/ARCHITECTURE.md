@@ -23,12 +23,12 @@ plain data only: what can be rendered, compared, logged and replayed by the DevT
 object is none of those things, so no client, feed or call is ever a Model field. Each lives in
 a service whose lifetime the runtime ties to a component:
 
-| Live object                       | Home                                                                                              | Lifetime                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `DXLinkWebSocketClient`           | the `DxLinkClient` service, a Layer the `Session` component builds from its props                 | while that Session is mounted                           |
-| a channel's feed / DOM / RPC call | the scope of the channel's `live` Subscription; Commands find it in the plugin's `ChannelHandles` | until protocol termination, card closure or session end |
-| a loaded protobuf registry (RPC)  | a store the RPC plugin creates once and shares between its Request and Channel                    | the most recently loaded few                            |
-| a dxcharts-lite chart             | the chart custom element, which draws the complete candle series from the channel Model           | while the element is connected                          |
+| Live object                       | Home                                                                                                   | Lifetime                                                |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `DXLinkWebSocketClient`           | the `DxLinkClient` service, a Layer the `Session` component builds from its props                      | while that Session is mounted                           |
+| a channel's feed / DOM / RPC call | the scope of the channel's `live` Subscription; Commands find it in the card's own `ChannelHandleSlot` | until protocol termination, card closure or session end |
+| a loaded protobuf registry (RPC)  | a store the RPC plugin creates once and shares between its Request and Channel                         | the most recently loaded few                            |
+| a dxcharts-lite chart             | the chart custom element, which draws the complete candle series from the channel Model                | while the element is connected                          |
 
 Nothing in an `update` opens or closes any of them. The tree says what should exist — a session,
 an open card — and the runtime makes it so: unmounting a component closes the Layers it built and
@@ -36,40 +36,56 @@ interrupts its Subscriptions. Everything those objects report comes back as Mess
 
 ```
 App (app)            theme, app bar; the configuration profile as props
-└─ Console (core)    connection form, session state, the card list, the request dialog
+└─ Console (core)    connection form, which session is open, the card list, the request dialog
    ├─ request dialog  each plugin's Request, a bound child that lives as long as the Console
-   └─ Session (core)  keyed by session id; provides DxLinkClient; client status Stream
+   └─ Session (core)  keyed by session id; provides DxLinkClient; status, Reconnect, token form
       └─ one Channel per card, keyed by card id — each a failure boundary
 ```
 
 ## 2. Session and gating
 
-`Console`'s session is a tagged union — `Idle | Opening | Open` — and `Session` is rendered while
-it is Opening or Open, under the key of its `sessionId`. `Session` is provided its client with
-`Component.provide` from a function of its props, so the client is acquired when the Session
-mounts and released when it unmounts. **Connect** issues a new session id, which is a new key and
-therefore a fresh client; **Disconnect** stops rendering the Session, which releases the client
-and every channel below it in one step. **Reconnect** is a Command on the same client: each
-Session's Layer registers its client by session id in a `SessionClients` service that Console
-provides, because the Reconnect button and the auth panel are Console's and a parent cannot send
-a child a message.
+`Console`'s session is a tagged union — `Idle | Open { sessionId, params, connection }` — and
+`Session` is rendered while it is Open, under the key of its `sessionId`. `Session` is provided
+its client with `Component.provide` from a function of its props, so the client is acquired
+when the Session mounts and released when it unmounts. **Connect** issues a new session id,
+which is a new key and therefore a fresh client; **Disconnect** stops rendering the Session,
+which releases the client and every channel below it in one step. Connect is enabled only
+when every keepalive draft is a whole number of seconds a timer can wait (1 to 2147483); a
+draft that is not says so under its field.
 
-The Session listens to the client's connection state, auth state and errors as one Stream and
-reports them to Console as events. What is shown below the connection panel follows from that:
+**The Session owns what is live.** Its Model holds the client's status, the auth state the
+client reported for the current connection, and whether it was ever authorized. It draws the
+live part of the connection under the console's panel — the versions, **Reconnect**, and the
+token form — and its Commands read `DxLinkClient` from their environment. Reconnect is a
+Command on the same client, under the same key. The token form is `AuthForm`, a leaf component
+of its own, because a `Redacted` in a component's state keeps that state out of history: the
+token is `Redacted` in its Model, its Message and the Command that sends it, so the DevTools
+record a placeholder, and the draft is cleared once the client has taken it.
 
-- connected, and the server reports UNAUTHORIZED or AUTHORIZING → the auth panel;
-- authorized now or earlier in this session → the channels area. Gating on "has ever been
-  authorized" keeps the open cards through a reconnect, when the same client re-opens its
-  channels itself;
-- auth state not yet known → neither, so a server that needs no authorization never flashes a
-  token form.
+The client's listeners are attached before it is asked to connect, into a queue the Session
+drains, so what `connect` reports at once — an invalid URL — is not lost. A synchronous burst of
+reports reaches `update` as one message.
+
+What the Session shows follows from its Model:
+
+- connected, and the server reported UNAUTHORIZED or AUTHORIZING since the connection last
+  changed → the token form. This includes a token rejected after the session was authorized.
+- authorized, now or earlier in this session → the channels area. It stays through a
+  reconnect, when the same client re-opens its channels itself, so the open cards are kept;
+  the add-channel buttons wait until the client is authorized again.
+- no auth report for this connection yet → neither. The client's getter answers UNAUTHORIZED
+  before the server says anything, so a server that needs no token never flashes a form.
+
+The Session tells the Console only what the Console holds: a compact connection summary for
+its panel (state, versions, whether the client is authorized now), errors for the connection
+log, a client that could not be built, and a failed channel. Each event carries the session's
+id, and the Console ignores one from a session it no longer has open. A session whose client
+reports `NOT_CONNECTED` has given up reconnecting: the panel says **Connection lost**, and
+Connect starts a fresh session, which drops the cards.
 
 The card list is Console's, a controlled prop of Session, because the request dialog that adds
-cards is Console's. Connect and Disconnect clear it. If the Session component itself fails, the
-console returns to Idle and logs the failure.
-
-The auth token is `Redacted` in the Model, in its Message and in the Command that sends it, so
-the DevTools record a placeholder rather than the token.
+cards outlives any one session. Connect and Disconnect clear it. If the Session component itself
+fails, the console returns to Idle and logs the failure with its cause.
 
 ## 3. Package layout
 
@@ -80,8 +96,9 @@ dxlink-javascript/dxlink-console-effect/
   core/        @dxfeed/dxlink-console-effect-core          no market-data anything
     src/index.ts             # the public surface: console, plugin contract, host API, profile
     console.ts · model.ts    # makeConsole — the Console component for a set of plugins
-    session.ts · client.ts   # the Session component and the DxLinkClient / SessionClients services
-    channel/                 # plugin.ts (contract) · live.ts · card.ts · handles.ts
+    session.ts · authForm.ts # the Session component and its token form
+    client.ts                # the DxLinkClient service and the Layer that builds a session's client
+    channel/                 # plugin.ts (contract) · live.ts · card.ts · handleSlot.ts
     domain/                  # config (profile) · error (error log) · parameters — pure, with tests
     view/                    # connection panel · auth panel · channels area
     kit.ts · kit/            # the console's look, as view functions shared with the plugins
@@ -129,8 +146,10 @@ and it crosses from Request to Channel as JSON, encoded and decoded with the plu
 
 **A channel owns its card.** The Channel draws the whole card through `Kit.ChannelCard` — header,
 status chip, parameters, error center, collapse and close — and keeps the card state in its own
-Model, `Open { isExpanded, isErrorListOpen } | Closed`. Closing is terminal: the card stays as a
-record and the live work stops. Every Channel is a failure boundary; a channel that fails shows
+Model, `Open | Closed`, each `{ isExpanded, isErrorListOpen }`. Closing is terminal: the live work
+stops, and the card stays as a read-only record — parameters, error list, and the body the
+plugin draws for a closed card, which shows what the channel received and no control that acts
+on it — that still collapses and expands. Every Channel is a failure boundary; a channel that fails shows
 `Kit.FailedChannelCard` and the failure is logged in the connection's error log.
 
 **Live channels.** A plugin describes the live side of a channel as a `ChannelConnect`: a scoped
@@ -147,9 +166,11 @@ the channel's own message, and each plugin closes the card and logs the error on
 closing one channel never restarts another's Subscription.
 
 Commands that act on an open channel — add a subscription, configure, send — are
-`Command.Service`s that find its object in the plugin's `ChannelHandles` service, where
-`connect` registers it for as long as it is connected. Each plugin provides its handles and its
-Commands' Layers on its own Channel component, so the app provides no channel services.
+`Command.Service`s that find its object in a `ChannelHandleSlot`, a card-local slot that
+`connect` `publish`es the object into for as long as its scope lives. Each plugin provides the
+slot and its Commands' Layers on its own Channel component with `{ local: true }`, which builds
+them once per card and releases them when it unmounts, so a Command reads the card that issued
+it without a channel id, and the app provides no channel services.
 
 **Two filters, doing different jobs.** The registered plugins say which services exist in this
 build, and the profile's channel kinds (§5) say which of those this deployment offers. The
@@ -163,7 +184,9 @@ services are on offer, and which of those values the user may not change. Anythi
 service needs is that plugin's option instead — the RPC descriptor-set URL is resolved in
 `app/src/consoleConfig.ts` and handed to `rpcChannelPlugin()`.
 
-It reaches the `Console` component as its `config` prop, seeds the connection form once at mount and is never written back. The exception is `locked`: a locked field
+It reaches the `Console` component as its `config` prop. The URL and keepalive values are a
+**seed**: they fill the connection form once, at mount, and are never written back. `locked` and
+the channel kinds are **live**: they are read on every render. A locked field
 renders read-only rather than hidden, because in a debug console the endpoint you are talking
 to is worth seeing even when you cannot change it.
 

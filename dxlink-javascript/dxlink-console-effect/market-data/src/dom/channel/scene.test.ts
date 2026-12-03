@@ -129,7 +129,6 @@ describe('channel', () => {
         .click(apply)
         .expectExact(
           ConfigureDomChannel.make({
-            channelId: '7',
             maybeAggregationPeriod: Option.none(),
             maybeDepthLimit: Option.some(5),
             maybeOrderFields: Option.some(['price', 'size']),
@@ -194,7 +193,7 @@ describe('channel', () => {
     })
   )
 
-  it.effect('a closed card is a header-only record, with neither the form nor the book', () =>
+  it.effect('a closed card keeps its last book as a record, with no form to act on', () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(DomChannelNoDeps, props)
       s.given(withBookModel)
@@ -203,12 +202,37 @@ describe('channel', () => {
         .toExist()
         .expect(Locator.text('DOM · AAPL · channel #3', { exact: true }))
         .toExist()
+        .expect(HtmlLocator.role('note'))
+        .toHaveText('The channel is closed.')
+        .expect(bids)
+        .toExist()
+        .expect(Locator.text('Last update', { exact: false }))
+        .toExist()
+        .expect(configuration)
+        .toBeAbsent()
         .expect(apply)
         .toBeAbsent()
-        .expect(bids)
+        .expect(depthLimit)
         .toBeAbsent()
         .expect(HtmlLocator.role('button', { name: 'Close channel' }))
         .toBeAbsent()
+      assert.deepStrictEqual(textsInside(s, bids, 'cell'), ['—', '100', '10', '99'])
+      assert.deepStrictEqual(textsInside(s, asks, 'cell'), ['101', '20', '102', '30'])
+    })
+  )
+
+  it.effect('a closed card still collapses and expands, and keeps its book through it', () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(DomChannelNoDeps, props)
+      s.given(withBookModel)
+        .click(HtmlLocator.role('button', { name: 'Close channel' }))
+        .click(HtmlLocator.role('button', { name: 'Collapse' }))
+        .expect(HtmlLocator.role('button', { name: 'Expand' }))
+        .toExist()
+        .click(HtmlLocator.role('button', { name: 'Expand' }))
+        .expect(bids)
+        .toExist()
+      assert.deepStrictEqual(s.subscriptions, [])
     })
   )
 })

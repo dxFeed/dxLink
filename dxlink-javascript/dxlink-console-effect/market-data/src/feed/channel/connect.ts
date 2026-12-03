@@ -1,14 +1,4 @@
-import {
-  Array,
-  Duration,
-  Effect,
-  Match,
-  MutableRef,
-  Option,
-  Queue,
-  type Scope,
-  Stream,
-} from 'effect'
+import { Array, Duration, Effect, Match, MutableRef, Option, type Scope, Stream } from 'effect'
 
 import {
   type FeedConfig as AppliedFeedConfig,
@@ -29,32 +19,23 @@ import {
 } from '@dxfeed/dxlink-console-effect-core'
 
 import { ChannelFailure, attempt } from '../../lib/failure'
+import { type LiveBuffer, makeLiveBuffer, mergeAll } from '../../lib/liveBuffer'
 import { Candles, Feed } from '../domain'
-import { type FeedHandle, FeedHandles } from '../live/service'
+import { FeedHandle, type LiveFeed } from '../live/service'
 import { FeedChannelMessage } from './message'
 import type { AppliedConfig } from './model'
 
 /** How long incoming signals are gathered before they become Messages: about ten a second. */
 const FLUSH_INTERVAL = Duration.millis(100)
 
-/** Upper bound of one gathered batch; a busier feed simply flushes sooner. */
-const MAX_BATCH = 4096
-
 type Emit = (message: FeedChannelMessage) => void
 
-/** The card a live FEED channel is opened for: its id, and the config it was opened with. */
-export type FeedTarget = Readonly<{ channelId: string; config: Feed.FeedConfig }>
-
 /** What the live side of a card starts from: `None` when the card's config could not be read. */
-export type FeedLive = Readonly<{
-  channelId: string
-  maybeConfig: Option.Option<Feed.FeedConfig>
-}>
+export type FeedLive = Readonly<{ maybeConfig: Option.Option<Feed.FeedConfig> }>
 
 /**
- * What a live FEED channel reports, as its listeners see it. Signals are gathered into
- * batches before they become Messages, which is where event bursts are coalesced and errors
- * are stamped.
+ * What a live FEED channel reports, as its listeners see it. Signals are coalesced as they
+ * arrive and gathered into batches before they become Messages, where errors are stamped.
  */
 export type FeedSignal =
   | Readonly<{ _tag: 'Events'; events: ReadonlyArray<FeedEventData> }>
@@ -64,36 +45,68 @@ export type FeedSignal =
   | Readonly<{ _tag: 'Candles'; generation: number; candles: ReadonlyArray<Candles.Candle> }>
 
 /**
- * Merge runs of event signals within one gathered batch.
- *
- * An event signal joins the signal before it when that one carries events too, so a burst of
- * frames costs one Message — and one render — while the order of events relative to a config
- * or state change is kept.
+ * What waits for the next batch: the signals as they arrived, except that a run of event
+ * signals waits as one map of the latest event of each row, in the order the rows first
+ * arrived.
  */
-export const coalesce = (signals: ReadonlyArray<FeedSignal>): ReadonlyArray<FeedSignal> =>
-  Array.reduce(signals, Array.empty<FeedSignal>(), (merged, signal) =>
-    Option.match(Array.last(merged), {
-      onNone: () => Array.append(merged, signal),
-      onSome: (previous) => {
-        if (
-          previous._tag === 'Candles' &&
-          signal._tag === 'Candles' &&
-          previous.generation === signal.generation
-        ) {
-          return Array.append(Array.dropRight(merged, 1), signal)
-        }
-        if (previous._tag !== 'Events' || signal._tag !== 'Events') {
-          return Array.append(merged, signal)
-        }
-        const joined: FeedSignal = {
-          _tag: 'Events',
-          events: [...previous.events, ...signal.events],
-        }
+export type PendingSignal =
+  | Exclude<FeedSignal, Readonly<{ _tag: 'Events' }>>
+  | Readonly<{ _tag: 'Events'; byRow: Map<string, FeedEventData> }>
 
-        return Array.append(Array.dropRight(merged, 1), joined)
-      },
-    })
-  )
+/** The row an event updates in the table: its event type, then its row key. */
+const rowOf = (event: FeedEventData): string =>
+  `${Feed.eventType(event)}\u0000${Feed.eventKey(event)}`
+
+/** Start a new run of events at the end of what waits, and return its map of rows. */
+const startEventRun = (pending: Array<PendingSignal>): Map<string, FeedEventData> => {
+  const byRow = new Map<string, FeedEventData>()
+  pending.push({ _tag: 'Events', byRow })
+
+  return byRow
+}
+
+/**
+ * Fold one signal into what waits for the next batch.
+ *
+ * An event signal joins the run of events waiting last, where each event replaces the
+ * waiting event of its row and keeps that row's place: the table keeps one row per event
+ * type and key, the latest winning, so the events it replaces could never be seen. A burst of
+ * frames therefore costs one Message — and one render — and holds one event per row, while
+ * the order of events relative to a config or state change is kept. A candle series replaces
+ * the one waiting last when both belong to one generation, since each is the complete series.
+ * Everything else — state and config changes, errors — waits in the order it arrived.
+ */
+export const mergeSignal = (pending: Array<PendingSignal>, signal: FeedSignal): void => {
+  const last = pending.at(-1)
+  if (signal._tag === 'Events') {
+    const byRow = last?._tag === 'Events' ? last.byRow : startEventRun(pending)
+    for (const event of signal.events) {
+      byRow.set(rowOf(event), event)
+    }
+  } else if (
+    signal._tag === 'Candles' &&
+    last?._tag === 'Candles' &&
+    last.generation === signal.generation
+  ) {
+    pending[pending.length - 1] = signal
+  } else {
+    pending.push(signal)
+  }
+}
+
+/** A waiting signal as it is let through: a run of events as the events it kept. */
+export const releaseSignal = (pending: PendingSignal): FeedSignal =>
+  pending._tag === 'Events'
+    ? { _tag: 'Events', events: Array.fromIterable(pending.byRow.values()) }
+    : pending
+
+/** What one batch lets through of `signals`: {@link mergeSignal} applied to each in turn. */
+export const coalesce = (signals: ReadonlyArray<FeedSignal>): ReadonlyArray<FeedSignal> =>
+  Array.map(mergeAll(signals, mergeSignal), releaseSignal)
+
+/** Where a channel's listeners leave their signals, coalesced by {@link mergeSignal}. */
+export const makeFeedBuffer: Effect.Effect<LiveBuffer<FeedSignal, PendingSignal>> =
+  makeLiveBuffer(mergeSignal)
 
 export const toAppliedConfig = (config: AppliedFeedConfig): AppliedConfig => ({
   maybeAggregationPeriod: Option.liftPredicate(
@@ -134,19 +147,21 @@ const emitSignal = Effect.fnUntraced(function* (signal: FeedSignal, emit: Emit) 
 })
 
 /**
- * Turn the signals of one channel into its Messages for as long as it runs. Signals are
- * gathered for {@link FLUSH_INTERVAL} and coalesced, which bounds how often a busy feed can
- * make the console update and render.
+ * Turn the signals of one channel into its Messages for as long as it runs, up to its
+ * closure. Signals are coalesced as they arrive and gathered for {@link FLUSH_INTERVAL},
+ * which bounds how often a busy feed can make the console update and render, and how much
+ * waits in between.
  */
-const pump = (signals: Queue.Dequeue<FeedSignal>, emit: Emit): Effect.Effect<void> =>
-  Stream.fromQueue(signals).pipe(
+export const pump = (
+  signals: LiveBuffer<FeedSignal, PendingSignal>,
+  emit: Emit
+): Effect.Effect<void> =>
+  signals.batches(FLUSH_INTERVAL).pipe(
+    Stream.flattenIterable,
     Stream.takeUntil(
       (signal) => signal._tag === 'State' && signal.state === DXLinkChannelState.CLOSED
     ),
-    Stream.groupedWithin(MAX_BATCH, FLUSH_INTERVAL),
-    Stream.runForEach((batch) =>
-      Effect.forEach(coalesce(batch), (signal) => emitSignal(signal, emit), { discard: true })
-    )
+    Stream.runForEach((signal) => emitSignal(releaseSignal(signal), emit))
   )
 
 /** Feed and space are omitted from the protocol when empty; DEBUG puts the traffic in the log. */
@@ -184,7 +199,7 @@ export const acquireWired = <Live, Wired>(
 
 /** A channel that is open and listened to: its handle, and the Message that says it opened. */
 type OpenedHandle = Readonly<{
-  handle: FeedHandle
+  handle: LiveFeed
   message: Extract<FeedChannelMessage, { _tag: 'SucceededOpenChannel' }>
 }>
 
@@ -256,7 +271,7 @@ const openCandles = (
     }
   )
 
-const closeHandle = (handle: FeedHandle): void => {
+const closeHandle = (handle: LiveFeed): void => {
   if (handle._tag === 'Feed') {
     handle.feed.close()
   } else {
@@ -265,20 +280,20 @@ const closeHandle = (handle: FeedHandle): void => {
 }
 
 /**
- * Open a channel and keep its handle in the handles service for the rest of the scope. The
- * finalizer removes the handle and closes the channel, which sends CHANNEL_CANCEL.
+ * Open a channel and keep its handle in the card's {@link FeedHandle} for the rest of the
+ * scope. When the scope closes the slot is emptied first, then the channel is closed, which
+ * sends CHANNEL_CANCEL.
  */
 const holdHandle = Effect.fnUntraced(function* (
-  channelId: string,
   open: Effect.Effect<OpenedHandle, ChannelFailure>
-): Effect.fn.Return<OpenedHandle, ChannelFailure, Scope.Scope | FeedHandles> {
-  const handles = yield* FeedHandles
-
-  return yield* Effect.acquireRelease(
-    Effect.tap(open, ({ handle }) => handles.put(channelId, handle)),
-    ({ handle }) =>
-      Effect.andThen(handles.take(channelId), Effect.ignore(attempt(() => closeHandle(handle))))
+): Effect.fn.Return<OpenedHandle, ChannelFailure, Scope.Scope | FeedHandle> {
+  const slot = yield* FeedHandle
+  const opened = yield* Effect.acquireRelease(open, ({ handle }) =>
+    Effect.ignore(attempt(() => closeHandle(handle)))
   )
+  yield* slot.publish(opened.handle)
+
+  return opened
 })
 
 const emitFailedOpen = (failure: ChannelFailure, emit: Emit): Effect.Effect<void> =>
@@ -291,7 +306,7 @@ const emitFailedOpen = (failure: ChannelFailure, emit: Emit): Effect.Effect<void
  * with the lookup of the session's client left to the caller.
  *
  * Within the scope it runs in: the channel's dxLink object is open and its handle is in the
- * handles service, and what the channel reports is emitted in batches. All of that is released
+ * card's {@link FeedHandle}, and what the channel reports is emitted in batches. All of that is released
  * with the scope. The result of opening is emitted once: `SucceededOpenChannel`, or
  * `FailedOpenChannel` when the client is not available or the channel could not be built, in
  * which case nothing is left open.
@@ -299,14 +314,12 @@ const emitFailedOpen = (failure: ChannelFailure, emit: Emit): Effect.Effect<void
 export const connectWith = <E, R>(acquireClient: Effect.Effect<DXLinkClient, E, R>) =>
   Effect.fn('connectWith')(
     function* (
-      channel: FeedTarget,
+      config: Feed.FeedConfig,
       emit: Emit
-    ): Effect.fn.Return<void, ChannelFailure, Scope.Scope | FeedHandles | R> {
-      const signals = yield* Effect.acquireRelease(Queue.unbounded<FeedSignal>(), Queue.shutdown)
-      const offer: Offer = (signal) => {
-        Queue.offerUnsafe(signals, signal)
-      }
-      const isChart = channel.config.view === 'Chart'
+    ): Effect.fn.Return<void, ChannelFailure, Scope.Scope | FeedHandle | R> {
+      const signals = yield* makeFeedBuffer
+      const offer: Offer = signals.offer
+      const isChart = config.view === 'Chart'
       const client = yield* Effect.mapError(
         acquireClient,
         () =>
@@ -317,17 +330,14 @@ export const connectWith = <E, R>(acquireClient: Effect.Effect<DXLinkClient, E, 
           })
       )
       const openedHandle = yield* holdHandle(
-        channel.channelId,
-        isChart
-          ? openCandles(client, channel.config, offer)
-          : openFeed(client, channel.config, offer)
+        isChart ? openCandles(client, config, offer) : openFeed(client, config, offer)
       )
       emit(openedHandle.message)
       if (openedHandle.message.channelState !== DXLinkChannelState.CLOSED) {
         yield* pump(signals, emit)
       }
     },
-    (effect, _channel, emit) =>
+    (effect, _config, emit) =>
       Effect.catchTag(effect, 'ChannelFailure', (failure) => emitFailedOpen(failure, emit))
   )
 
@@ -338,8 +348,8 @@ const connectOnSession = connectWith(Effect.service(DxLinkClient))
  *
  * A card whose config could not be read opens nothing and reports a failed open.
  */
-export const connect: ChannelConnect<FeedLive, FeedChannelMessage, FeedHandles | DxLinkClient> = (
-  { channelId, maybeConfig },
+export const connect: ChannelConnect<FeedLive, FeedChannelMessage, FeedHandle | DxLinkClient> = (
+  { maybeConfig },
   emit
 ) =>
   Option.match(maybeConfig, {
@@ -348,5 +358,5 @@ export const connect: ChannelConnect<FeedLive, FeedChannelMessage, FeedHandles |
         new ChannelFailure({ message: 'The configuration of this Feed channel could not be read' }),
         emit
       ),
-    onSome: (config) => connectOnSession({ channelId, config }, emit),
+    onSome: (config) => connectOnSession(config, emit),
   })

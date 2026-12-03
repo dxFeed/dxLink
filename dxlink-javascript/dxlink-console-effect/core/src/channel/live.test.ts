@@ -2,7 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Queue, Stream } from 'effect'
 
 import type { ReportedError } from '../domain/error'
-import { channelLive } from './live'
+import { LIVE_BUFFER_SIZE, channelLive } from './live'
 import type { ChannelConnect } from './plugin'
 
 type Message =
@@ -121,6 +121,24 @@ describe('channelLive', () => {
       )
       yield* Fiber.interrupt(one)
       assert.strictEqual(yield* Queue.take(events), 'closed one')
+    })
+  )
+
+  it.effect('buffers a bounded number of messages, dropping the oldest', () =>
+    Effect.gen(function* () {
+      const total = LIVE_BUFFER_SIZE * 2
+      const connect: ChannelConnect<null, Message> = (_channel, emit) =>
+        Effect.sync(() => {
+          for (let index = 0; index < total; index++) {
+            emit({ _tag: 'Said', text: `${index}` })
+          }
+        })
+      const messages = yield* Stream.runCollect(
+        channelLive({ channelId: '1', channel: null, connect, onDefect }).stream
+      )
+
+      assert.strictEqual(messages.length, LIVE_BUFFER_SIZE)
+      assert.deepStrictEqual(messages.at(-1), { _tag: 'Said', text: `${total - 1}` })
     })
   )
 })

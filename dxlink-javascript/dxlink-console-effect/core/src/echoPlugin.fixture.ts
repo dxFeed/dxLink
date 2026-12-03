@@ -5,6 +5,7 @@ import { Effect, Option, Schema } from 'effect'
 import {
   ChannelCard,
   closeChannelCard,
+  isChannelCardOpen,
   openChannelCard,
   toggleChannelCard,
   withChannelErrorList,
@@ -20,6 +21,7 @@ import {
 import { ErrorLog, ReportedError, clearErrors, emptyErrorLog, prependError } from './domain/error'
 import { ChannelCard as ChannelCardView, RequestForm } from './kit/card'
 import { TextField } from './kit/fields'
+import { Button } from './kit/style'
 
 /*
  * A channel service with no dxLink behind it: its request is one text field and its channel
@@ -122,7 +124,7 @@ export const EchoChannel = Html.component({
     RequestedCloseCardErrors: ($) => $.evolve({ card: withChannelErrorList(false) }),
   },
   subscriptions: ({ model, props }) => [
-    model.card._tag === 'Open' &&
+    isChannelCardOpen(model.card) &&
       channelLive({
         channelId: props.channelId,
         channel: model,
@@ -140,7 +142,7 @@ export const EchoChannel = Html.component({
         subtitle: model.text,
         maybeStatus: Option.none(),
         maybeChannelId: Option.none(),
-        parameters: {},
+        parameters: { text: model.text },
         errors: model.errorLog.errors,
       },
       onToggle: EchoChannelMessage.ClickedToggleCard(),
@@ -148,7 +150,15 @@ export const EchoChannel = Html.component({
       onClearErrors: EchoChannelMessage.ClickedClearCardErrors(),
       onRequestedOpenErrors: EchoChannelMessage.RequestedOpenCardErrors(),
       onRequestedCloseErrors: EchoChannelMessage.RequestedCloseCardErrors(),
-      children: [h.p.children(`echo: ${model.text}`)],
+      // A closed card keeps its record, without the controls that act on the channel.
+      children: [
+        h.p.children(`echo: ${model.text}`),
+        isChannelCardOpen(model.card) &&
+          Button(h, {
+            label: 'Shout',
+            onClick: EchoChannelMessage.UpdatedText({ value: model.text.toUpperCase() }),
+          }),
+      ],
     }),
 })
 

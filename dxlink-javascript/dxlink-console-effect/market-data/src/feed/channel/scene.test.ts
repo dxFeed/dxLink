@@ -1,8 +1,8 @@
 import { HtmlLocator, HtmlScene } from 'effect/ui/html/testing'
-import { Locator } from 'effect/ui/testing'
+import { Locator, Scene } from 'effect/ui/testing'
 import { Combobox, RadioGroup, Select, Tabs } from 'effect/ui/kit'
 import { assert, describe, it } from '@effect/vitest'
-import { Effect, Option } from 'effect'
+import { Effect, Option, Schema } from 'effect'
 
 import { DXLinkChannelState } from '@dxfeed/dxlink-api'
 
@@ -19,6 +19,7 @@ import {
 import { FeedChannelNoDeps } from './component'
 import { FeedChannelMessage } from './message'
 import { CandleChart } from './view/candleChart'
+import { FeedEventsTable, FeedEventsTableProps } from './view/eventsTable'
 
 const subscriptionsProps = {
   channelId: '1',
@@ -99,8 +100,38 @@ const pickKind = (s: ChannelScene, kind: Feed.SubscriptionKind) =>
 const selectTab = (s: ChannelScene, type: string) =>
   s.childEmit(Tabs, { _tag: 'Selected', value: type, activationDirection: 'right' })
 
-const textsOf = (s: ChannelScene, locator: Locator.Locator) =>
-  s.all(locator).map((node) => Locator.textOf(node))
+const textsOf = (
+  s: { readonly all: (locator: Locator.Locator) => ReadonlyArray<Locator.Node> },
+  locator: Locator.Locator
+) => s.all(locator).map((node) => Locator.textOf(node))
+
+/** The props the channel hands its events table, or `undefined` while it draws none. */
+const tablePropsOf = (s: ChannelScene): FeedEventsTableProps | undefined => {
+  const tables = Scene.children(s.view, FeedEventsTable)
+  assert.isAtMost(tables.length, 1)
+  const props = tables[0]?.props
+  if (props === undefined) {
+    return undefined
+  }
+  // NOTE: narrowed rather than decoded, so the rows stay the very object the channel passed.
+  assert.isTrue(Schema.is(FeedEventsTableProps)(props))
+
+  return Schema.is(FeedEventsTableProps)(props) ? props : undefined
+}
+
+/**
+ * The events table the channel shows, as a scene of its own: a child is a leaf of its
+ * parent's scene, so what it draws is rendered from the very props the channel handed it.
+ */
+const shownTable = (s: ChannelScene) =>
+  Effect.suspend(() => {
+    const props = tablePropsOf(s)
+    assert.isDefined(props, 'the channel shows no events table')
+
+    return HtmlScene.make(FeedEventsTable, props ?? { type: '', rows: {}, negotiated: [] })
+  })
+
+const cell = (name: string) => HtmlLocator.role('cell', { name })
 
 describe('a channel that is not opened', () => {
   it.effect('a channel being opened shows no form', () =>
@@ -165,8 +196,7 @@ describe('a channel that is not opened', () => {
         .toBeAbsent()
         .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
         .toExist()
-        .expect(HtmlLocator.role('cell', { name: '100' }))
-        .toExist()
+      ;(yield* shownTable(s)).expect(cell('100')).toExist()
     })
   )
 })
@@ -198,6 +228,41 @@ describe('the card', () => {
         .toExist()
     })
   )
+
+  it.effect(
+    'closing keeps the events received as a record, with no control that acts on the channel',
+    () =>
+      Effect.gen(function* () {
+        const s = yield* channelScene(subscriptionsProps)
+        report(received([quote(100), trade(55)]))(s)
+          .click(HtmlLocator.role('button', { name: 'Close channel' }))
+          .expect(HtmlLocator.role('note'))
+          .toHaveText('The channel is closed and accepts no further input.')
+          .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
+          .toExist()
+          .expect(HtmlLocator.role('tab', { name: 'Trade (1)' }))
+          .toExist()
+          .expect(HtmlLocator.role('button', { name: 'Copy as JSON' }))
+          .toExist()
+          .expect(symbol)
+          .toBeAbsent()
+          .expect(addButton)
+          .toBeAbsent()
+          .expect(configuration)
+          .toBeAbsent()
+          .expect(HtmlLocator.role('button', { name: 'Clear all' }))
+          .toBeAbsent()
+          .expect(HtmlLocator.role('button', { name: 'Close channel' }))
+          .toBeAbsent()
+        ;(yield* shownTable(s)).expect(cell('100')).toExist()
+        selectTab(s, 'Trade')
+        ;(yield* shownTable(s)).expect(cell('55')).toExist()
+        s.click(HtmlLocator.role('button', { name: 'Copy as JSON' }))
+          .expectExact(CopyEvents.make({ text: JSON.stringify([trade(55)], null, 2) }))
+          .resolve(CopyEvents, FeedChannelMessage.SucceededCopyEvents())
+        assert.deepStrictEqual(s.subscriptions, [])
+      })
+  )
 })
 
 describe('subscriptions view', () => {
@@ -228,7 +293,7 @@ describe('subscriptions view', () => {
         .expect(addButton)
         .toBeDisabled(false)
         .click(addButton)
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: quoteAapl }))
+        .expectExact(AddSubscription.make({ subscription: quoteAapl }))
         .expect(Locator.text('No active subscriptions.'))
         .toExist()
         .resolve(
@@ -271,7 +336,7 @@ describe('subscriptions view', () => {
       pickKind(s, 'Indexed').type(symbol, 'AAPL').expect(addButton).toBeDisabled()
       typeSuggested(s, 'subscription-source', 'NTV')
         .click(addButton)
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: fromSource('NTV') }))
+        .expectExact(AddSubscription.make({ subscription: fromSource('NTV') }))
         .resolve(
           AddSubscription,
           FeedChannelMessage.SucceededAddSubscription({ subscription: fromSource('NTV') })
@@ -318,7 +383,7 @@ describe('subscriptions view', () => {
       assert.strictEqual(eventTypeAt(s, 0), 'Trade')
       s.type(symbol, 'AAPL')
         .click(addButton)
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: tradeAapl }))
+        .expectExact(AddSubscription.make({ subscription: tradeAapl }))
         .resolve(
           AddSubscription,
           FeedChannelMessage.SucceededAddSubscription({ subscription: tradeAapl })
@@ -337,7 +402,7 @@ describe('subscriptions view', () => {
       assert.strictEqual(eventTypeAt(s, 0), 'DailyCandle')
       s.type(symbol, 'AAPL')
         .click(addButton)
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: dailyCandle }))
+        .expectExact(AddSubscription.make({ subscription: dailyCandle }))
         .resolve(
           AddSubscription,
           FeedChannelMessage.SucceededAddSubscription({ subscription: dailyCandle })
@@ -365,7 +430,7 @@ describe('subscriptions view', () => {
         .expect(orderSource)
         .toHaveValue('ntv')
         .click(addButton)
-        .expectExact(AddSubscription.make({ channelId: '1', subscription: fromLowerCaseSource }))
+        .expectExact(AddSubscription.make({ subscription: fromLowerCaseSource }))
         .resolve(
           AddSubscription,
           FeedChannelMessage.SucceededAddSubscription({ subscription: fromLowerCaseSource })
@@ -423,7 +488,6 @@ describe('subscriptions view', () => {
         .click(HtmlLocator.role('button', { name: 'Apply configuration' }))
         .expectExact(
           ConfigureFeed.make({
-            channelId: '1',
             aggregationPeriod: '',
             dataFormat: 'COMPACT',
             rows: [{ id: 1, type: 'Quote', fields: 'bidPrice, askPrice, bidSize, askSize' }],
@@ -456,7 +520,6 @@ describe('subscriptions view', () => {
         .click(HtmlLocator.role('button', { name: 'Apply configuration' }))
         .expectExact(
           ConfigureFeed.make({
-            channelId: '1',
             aggregationPeriod: '',
             dataFormat: '',
             rows: [
@@ -487,14 +550,15 @@ describe('subscriptions view', () => {
       report(received([quote(100)]))(s)
         .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
         .toHaveAttribute('aria-selected', 'true')
-      assert.deepStrictEqual(textsOf(s, HtmlLocator.role('columnheader')), [
+      const table = yield* shownTable(s)
+      assert.deepStrictEqual(textsOf(table, HtmlLocator.role('columnheader')), [
         'eventSymbol',
         'eventType',
         'askPrice',
         'bidPrice',
         'sequence',
       ])
-      assert.deepStrictEqual(textsOf(s, HtmlLocator.role('cell')).slice(2, 4), ['200', '100'])
+      assert.deepStrictEqual(textsOf(table, HtmlLocator.role('cell')).slice(2, 4), ['200', '100'])
     })
   )
 
@@ -528,8 +592,7 @@ describe('subscriptions view', () => {
         .toHaveAttribute('aria-selected', 'true')
         .expect(HtmlLocator.role('tabpanel', { name: 'Quote (1)' }))
         .toExist()
-        .expect(HtmlLocator.role('cell', { name: '100' }))
-        .toExist()
+      ;(yield* shownTable(s)).expect(cell('100')).toExist()
       selectTab(s, 'Trade')
         .expect(HtmlLocator.role('tab', { name: 'Trade (1)' }))
         .toHaveAttribute('aria-selected', 'true')
@@ -537,10 +600,8 @@ describe('subscriptions view', () => {
         .toHaveAttribute('aria-selected', 'false')
         .expect(HtmlLocator.role('tabpanel', { name: 'Trade (1)' }))
         .toExist()
-        .expect(HtmlLocator.role('cell', { name: '55' }))
-        .toExist()
-        .expect(HtmlLocator.role('cell', { name: '100' }))
-        .toBeAbsent()
+      ;(yield* shownTable(s)).expect(cell('55')).toExist().expect(cell('100')).toBeAbsent()
+      assert.strictEqual(tablePropsOf(s)?.type, 'Trade')
     })
   )
 
@@ -559,8 +620,7 @@ describe('subscriptions view', () => {
           .toHaveCount(1)
           .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
           .toHaveAttribute('aria-selected', 'true')
-          .expect(HtmlLocator.role('cell', { name: '101' }))
-          .toExist()
+        ;(yield* shownTable(s)).expect(cell('101')).toExist()
       })
   )
 
@@ -572,15 +632,16 @@ describe('subscriptions view', () => {
         .expect(HtmlLocator.role('button', { name: 'Resume' }))
         .toExist()
       report(received([quote(101)]))(s)
-        .expect(HtmlLocator.role('cell', { name: '100' }))
-        .toExist()
-        .expect(HtmlLocator.role('cell', { name: '101' }))
-        .toBeAbsent()
-        .click(HtmlLocator.role('button', { name: 'Resume' }))
-        .expect(HtmlLocator.role('cell', { name: '101' }))
-        .toExist()
+      const frozen = tablePropsOf(s)
+      ;(yield* shownTable(s)).expect(cell('100')).toExist().expect(cell('101')).toBeAbsent()
+      report(received([quote(102)]))(s)
+      // NOTE: while paused the table is handed the frozen rows themselves, so it is not
+      // drawn again however many events arrive underneath.
+      assert.strictEqual(tablePropsOf(s)?.rows, frozen?.rows)
+      s.click(HtmlLocator.role('button', { name: 'Resume' }))
         .expect(HtmlLocator.role('button', { name: 'Pause' }))
         .toExist()
+      ;(yield* shownTable(s)).expect(cell('102')).toExist().expect(cell('100')).toBeAbsent()
     })
   )
 
@@ -590,20 +651,15 @@ describe('subscriptions view', () => {
       report(received([quote(100)]))(s)
         .click(HtmlLocator.role('button', { name: 'Pause' }))
         .click(HtmlLocator.role('button', { name: 'Clear' }))
-        .expect(HtmlLocator.role('cell', { name: '100' }))
-        .toBeAbsent()
         .expect(HtmlLocator.role('tab', { name: 'Quote (1)' }))
         .toBeAbsent()
         .expect(Locator.text('Paused. Events received meanwhile are shown when the table resumes.'))
         .toExist()
+      assert.isUndefined(tablePropsOf(s))
       report(received([quote(102)]))(s)
-        .expect(HtmlLocator.role('cell', { name: '102' }))
-        .toBeAbsent()
-        .click(HtmlLocator.role('button', { name: 'Resume' }))
-        .expect(HtmlLocator.role('cell', { name: '102' }))
-        .toExist()
-        .expect(HtmlLocator.role('cell', { name: '100' }))
-        .toBeAbsent()
+      assert.isUndefined(tablePropsOf(s))
+      s.click(HtmlLocator.role('button', { name: 'Resume' }))
+      ;(yield* shownTable(s)).expect(cell('102')).toExist().expect(cell('100')).toBeAbsent()
     })
   )
 
@@ -617,7 +673,7 @@ describe('subscriptions view', () => {
     })
   )
 
-  it.effect('a broad subscription draws its first rows and says how many there are', () =>
+  it.effect('a broad subscription is counted whole, and the table is handed every row', () =>
     Effect.gen(function* () {
       const s = yield* channelScene(subscriptionsProps)
       const many = Array.from({ length: 501 }, (_, index) => ({
@@ -627,12 +683,26 @@ describe('subscriptions view', () => {
       report(received(many))(s)
         .expect(HtmlLocator.role('tab', { name: 'Quote (501)' }))
         .toExist()
-        .expect(HtmlLocator.role('row'))
-        .toHaveCount(501)
-        .expect(
-          Locator.text('Showing the first 500 of 501 rows; Copy as JSON includes all of them.')
-        )
-        .toExist()
+        .expect(Locator.text('Showing the first', { exact: false }))
+        .toBeAbsent()
+      assert.strictEqual(globalThis.Object.keys(tablePropsOf(s)?.rows ?? {}).length, 501)
+      ;(yield* shownTable(s))
+        .expect(HtmlLocator.role('table'))
+        .toHaveAttribute('aria-rowcount', '502')
+    })
+  )
+
+  it.effect('copying a broad subscription hands every row to the clipboard', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(subscriptionsProps)
+      const many = Array.from({ length: 501 }, (_, index) => ({
+        eventType: 'Quote',
+        eventSymbol: `S${index}`,
+      }))
+      report(received(many))(s)
+        .click(HtmlLocator.role('button', { name: 'Copy as JSON' }))
+        .expectExact(CopyEvents.make({ text: JSON.stringify(many, null, 2) }))
+        .resolve(CopyEvents, FeedChannelMessage.SucceededCopyEvents())
     })
   )
 
@@ -670,7 +740,6 @@ describe('candle chart view', () => {
       s.click(subscribeButton)
         .expectExact(
           SetCandleSubscription.make({
-            channelId: '2',
             generation: 1,
             subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
           })
@@ -792,7 +861,7 @@ describe('candle chart view', () => {
     })
   )
 
-  it.effect('the chart is removed when the server closes the channel', () =>
+  it.effect('a chart the server closed keeps its chart and drops its form', () =>
     Effect.gen(function* () {
       const s = yield* channelScene(chartProps)
       s.subscription(
@@ -803,8 +872,48 @@ describe('candle chart view', () => {
         .toHaveText('The channel is closed and accepts no further input.')
         .expect(HtmlLocator.label('Candle symbol'))
         .toBeAbsent()
-        .expect(Locator.tag(CandleChart.tag))
+        .expect(subscribeButton)
         .toBeAbsent()
+        .expect(Locator.tag(CandleChart.tag))
+        .toExist()
+        .expect(Locator.text('No candle subscription was set.'))
+        .toExist()
+    })
+  )
+
+  it.effect('closing a chart card keeps the candles it drew, with no form to ask for others', () =>
+    Effect.gen(function* () {
+      const s = yield* channelScene(chartProps)
+      s.click(subscribeButton)
+        .resolve(
+          SetCandleSubscription,
+          FeedChannelMessage.SucceededSetCandleSubscription({ generation: 1 })
+        )
+        .subscription(
+          live(chartProps),
+          FeedChannelMessage.ReceivedCandles({ generation: 1, candles: candleSeries(2) })
+        )
+        .click(HtmlLocator.role('button', { name: 'Close channel' }))
+        .expect(Locator.text('closed', { exact: true }))
+        .toExist()
+        .expect(HtmlLocator.role('note'))
+        .toHaveText('The channel is closed and accepts no further input.')
+        .expect(Locator.text('AAPL{=d} · 2 candles'))
+        .toExist()
+        .expect(subscribeButton)
+        .toBeAbsent()
+        .expect(HtmlLocator.label('Candle symbol'))
+        .toBeAbsent()
+      assert.deepStrictEqual(s.get(Locator.tag(CandleChart.tag)).props?.['series'], {
+        generation: 1,
+        subscription: { symbol: 'AAPL{=d}', fromTime: 0 },
+        candles: candleSeries(2),
+      })
+      s.click(HtmlLocator.role('button', { name: 'Collapse' }))
+        .click(HtmlLocator.role('button', { name: 'Expand' }))
+        .expect(Locator.text('AAPL{=d} · 2 candles'))
+        .toExist()
+      assert.deepStrictEqual(s.subscriptions, [])
     })
   )
 })

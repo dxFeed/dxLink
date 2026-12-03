@@ -1,7 +1,7 @@
 import { Array, Context, Effect, Layer, Option, Ref, Schema, pipe } from 'effect'
 
 import type { DescMethod, DescService, FileRegistry, Message } from '@bufbuild/protobuf'
-import { type ChannelHandles, makeChannelHandles } from '@dxfeed/dxlink-console-effect-core'
+import { type ChannelHandleSlot, makeChannelHandleSlot } from '@dxfeed/dxlink-console-effect-core'
 
 import type { CallFailure } from './call'
 
@@ -136,25 +136,33 @@ export const resolveMethod = Effect.fn('resolveMethod')(function* ({
   return { service, method }
 })
 
+/**
+ * Where a request handed to a live call went. `seq` is its place among the call's requests,
+ * the opening one first; `isOnWire` says whether it went out on the open channel, rather than
+ * waiting for the channel to open.
+ */
+export type SendReceipt = Readonly<{ seq: number; isOnWire: boolean }>
+
 /** One live call. */
 export type CallHandle = Readonly<{
   /** The method being called; later requests of a bidirectional call are parsed against it. */
   method: DescMethod
   /** Send another request. `None` unless the method is bidirectional. */
-  maybeSend: Option.Option<(message: Message) => Effect.Effect<void, CallFailure>>
+  maybeSend: Option.Option<(message: Message) => Effect.Effect<SendReceipt, CallFailure>>
   /** Cancel the call, which releases its channel, whether or not ending its requests fails. */
   stop: Effect.Effect<void>
 }>
 
 /**
- * The live calls of a session's RPC channels, by channel id. Provided by the Channel
- * component, so it is built once per session and released with it.
+ * The live call of one RPC card. The Channel component provides it `{ local: true }`, with
+ * the Commands that read it, so each card has its own; its `connect` publishes the call once
+ * it is started, for as long as the live side runs.
  */
-export class RpcHandles extends Context.Service<RpcHandles, ChannelHandles<CallHandle>>()(
-  '@dxfeed/dxlink-console-effect-rpc/RpcHandles'
+export class RpcHandle extends Context.Service<RpcHandle, ChannelHandleSlot<CallHandle>>()(
+  '@dxfeed/dxlink-console-effect-rpc/RpcHandle'
 ) {
-  static readonly layer: Layer.Layer<RpcHandles> = Layer.effect(
-    RpcHandles,
-    Effect.map(makeChannelHandles<CallHandle>(), RpcHandles.of)
+  static readonly layer: Layer.Layer<RpcHandle> = Layer.effect(
+    RpcHandle,
+    Effect.map(makeChannelHandleSlot<CallHandle>(), RpcHandle.of)
   )
 }

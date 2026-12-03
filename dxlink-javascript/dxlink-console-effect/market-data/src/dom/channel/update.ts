@@ -97,11 +97,16 @@ export const withChannelState =
 
 /**
  * The channel as it reads once its card is closed. What stays is the record of the channel:
- * its protocol channel id.
+ * its protocol channel id, and the last book it received.
  */
 export const closeLifecycle = (lifecycle: Lifecycle): Lifecycle =>
   Lifecycle.Closed({
-    maybeSnapshot: Option.none(),
+    maybeSnapshot: Lifecycle.match(lifecycle, {
+      Opening: () => Option.none(),
+      Opened: ({ maybeSnapshot }) => maybeSnapshot,
+      FailedToOpen: () => Option.none(),
+      Closed: ({ maybeSnapshot }) => maybeSnapshot,
+    }),
     maybeProtocolChannelId: Lifecycle.match(lifecycle, {
       Opening: () => Option.none(),
       Opened: ({ protocolChannelId }) => Option.some(protocolChannelId),
@@ -120,8 +125,7 @@ export const needsConnection = (lifecycle: Lifecycle): boolean =>
  * NOTE: any field name is let through, deliberately. The server decides what it returns and
  * may honour none of it — which is the point of asking from a debug console.
  */
-export const toConfigureArgs = (channelId: string, acceptForm: AcceptForm) => ({
-  channelId,
+export const toConfigureArgs = (acceptForm: AcceptForm) => ({
   maybeAggregationPeriod: Ladder.parseOptionalNumber(acceptForm.aggregationPeriod),
   maybeDepthLimit: Ladder.parseOptionalNumber(acceptForm.depthLimit),
   maybeOrderFields:

@@ -25,7 +25,7 @@ export type {
   ChannelSummary,
   Tone,
 } from './channel/plugin'
-export { channelLive } from './channel/live'
+export { LIVE_BUFFER_SIZE, channelLive } from './channel/live'
 export {
   ChannelCard,
   closeChannelCard,
@@ -39,8 +39,8 @@ export {
 export { DxLinkClient } from './client'
 export type { DxLinkClientService } from './client'
 export { describeChannelParameters } from './domain/parameters'
-export { makeChannelHandles } from './channel/handles'
-export type { ChannelHandles } from './channel/handles'
+export { makeChannelHandleSlot } from './channel/handleSlot'
+export type { ChannelHandleSlot } from './channel/handleSlot'
 
 // The errors of one scope, as every channel keeps them.
 export {
@@ -69,3 +69,6 @@ export {
   resolveConsoleConfig,
 } from './domain/config'
 export type { ConsoleConfigInput, ConsoleConfigSources } from './domain/config'
+
+// The keepalive range the connection form accepts, for hosts that read keepalive settings.
+export { MAX_KEEPALIVE_SECONDS } from './domain/connectionForm'

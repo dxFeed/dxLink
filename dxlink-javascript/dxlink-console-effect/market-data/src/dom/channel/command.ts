@@ -3,20 +3,21 @@ import { Array, Effect, Option, Schema } from 'effect'
 
 import { ChannelFailure, attempt } from '../../lib/failure'
 import { reportFailure } from '../failure'
-import { DomHandles } from '../service'
+import { DomHandle } from '../service'
 import { DomChannelMessage } from './message'
 
 /**
  * Ask the server for a configuration. An absent value means "server default"; the server
  * decides what it honours, and answers through the config listener.
  *
- * Fails when the card has no live channel, or when the client rejects the request.
+ * Acts on the live channel of the card that issued it, which it finds in the card's
+ * {@link DomHandle}. Fails when the card has no live channel, or when the client rejects the
+ * request.
  */
 export class ConfigureDomChannel extends Command.Service<ConfigureDomChannel>()(
   'dom/ConfigureDomChannel',
   {
     args: {
-      channelId: Schema.String,
       maybeAggregationPeriod: Schema.Option(Schema.Finite),
       maybeDepthLimit: Schema.Option(Schema.Finite),
       maybeOrderFields: Schema.Option(Schema.Array(Schema.String)),
@@ -26,10 +27,10 @@ export class ConfigureDomChannel extends Command.Service<ConfigureDomChannel>()(
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const handles = yield* DomHandles
+      const slot = yield* DomHandle
 
-      return ({ channelId, maybeAggregationPeriod, maybeDepthLimit, maybeOrderFields }) =>
-        handles.get(channelId).pipe(
+      return ({ maybeAggregationPeriod, maybeDepthLimit, maybeOrderFields }) =>
+        slot.get.pipe(
           Effect.flatMap(
             Option.match({
               onNone: () =>
@@ -38,7 +39,7 @@ export class ConfigureDomChannel extends Command.Service<ConfigureDomChannel>()(
                     message: 'DOM channel is not open, so it cannot be configured',
                   })
                 ),
-              onSome: ({ dom }) =>
+              onSome: (dom) =>
                 attempt(() => {
                   dom.configure({
                     ...Option.match(maybeAggregationPeriod, {

@@ -6,8 +6,14 @@ import { ReportedError } from '@dxfeed/dxlink-console-effect-core'
 import { StampedJson } from './model'
 
 export const RpcChannelMessage = UiSchema.TaggedEnum({
-  SucceededOpenCall: { sent: StampedJson },
+  /**
+   * The call was started with its opening request, which is submitted locally: the transport
+   * sends it once the server confirms the channel.
+   */
+  SucceededOpenCall: { submitted: StampedJson },
   FailedOpenCall: { error: ReportedError },
+  /** The requests up to and including `throughSeq` went out on the open channel. */
+  SentRequests: { throughSeq: Schema.Finite },
   ReceivedResponses: { responses: Schema.Array(StampedJson) },
   EndedCall: {},
   FailedCall: { error: ReportedError },
@@ -21,7 +27,8 @@ export const RpcChannelMessage = UiSchema.TaggedEnum({
   },
   FailedValidateSendRequest: { json: Schema.String, error: ReportedError },
   ClickedSend: {},
-  SucceededSendRequest: { sent: StampedJson },
+  /** A request was handed to the call: `seq` is its place, `isOnWire` whether it went out. */
+  SucceededSendRequest: { submitted: StampedJson, seq: Schema.Finite, isOnWire: Schema.Boolean },
   FailedSendRequest: { error: ReportedError },
   ClickedToggleCard: {},
   ClickedCloseCard: {},

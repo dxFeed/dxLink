@@ -18,15 +18,15 @@ import {
 } from '../call'
 import { Descriptors } from '../domain'
 import type { Config } from '../request/model'
-import { type CallHandle, RpcHandles, type RpcRegistry, resolveMethod } from '../service'
+import { type CallHandle, RpcHandle, type RpcRegistry, resolveMethod } from '../service'
 import { RpcChannelMessage } from './message'
 import { stampJson } from './model'
 
 /**
- * What the live side of a channel opens: the call its config names, filed under its card.
- * `None` when the card's config could not be read.
+ * What the live side of a channel opens: the call its config names. `None` when the card's
+ * config could not be read.
  */
-export type CallChannel = Readonly<{ channelId: string; maybeConfig: Option.Option<Config> }>
+export type CallChannel = Readonly<{ maybeConfig: Option.Option<Config> }>
 
 export const UNREADABLE_CONFIG = 'The configuration of this RPC channel could not be read.'
 
@@ -47,6 +47,12 @@ export const toMessages = (
   Array.reduce(events, Array.empty<RpcChannelMessage>(), (messages, event) => {
     if (event._tag === 'Ended') {
       return Array.append(messages, RpcChannelMessage.EndedCall())
+    }
+    if (event._tag === 'Sent') {
+      return Array.append(
+        messages,
+        RpcChannelMessage.SentRequests({ throughSeq: event.throughSeq })
+      )
     }
     if (event._tag === 'Failed') {
       return Array.append(
@@ -109,22 +115,21 @@ export type CallTransport<Client, Services> = Readonly<{
 }>
 
 /**
- * Start a call and file it under the channel's id for as long as the scope lasts.
+ * Start a call and publish it in the card's slot for as long as the scope lasts.
  *
- * The call is filed in the same uninterruptible step that starts it, so a call that is
- * running is always one the scope releases. Releasing removes it from the handles first and
- * then stops it, so it is no longer addressable whether or not stopping it fails.
+ * The call is started in an uninterruptible step that registers its stop with the scope, so a
+ * call that is running is always one the scope releases. It is published afterwards, so its
+ * release runs first: the slot is cleared before the call is stopped, and the call is no
+ * longer addressable whether or not stopping it fails.
  */
 const acquireCall = Effect.fnUntraced(function* (
-  channelId: string,
   start: Effect.Effect<CallHandle, CallFailure>
-): Effect.fn.Return<CallHandle, CallFailure, Scope.Scope | RpcHandles> {
-  const handles = yield* RpcHandles
+): Effect.fn.Return<CallHandle, CallFailure, Scope.Scope | RpcHandle> {
+  const slot = yield* RpcHandle
+  const handle = yield* Effect.acquireRelease(start, (handle) => handle.stop)
+  yield* slot.publish(handle)
 
-  return yield* Effect.acquireRelease(
-    Effect.tap(start, (handle) => handles.put(channelId, handle)),
-    (handle) => Effect.andThen(handles.take(channelId), handle.stop)
-  )
+  return handle
 })
 
 /**
@@ -138,12 +143,12 @@ const acquireCall = Effect.fnUntraced(function* (
 const openCall = Effect.fnUntraced(
   function* <Client, Services>(
     transport: CallTransport<Client, Services>,
-    { channelId, maybeConfig }: CallChannel,
+    { maybeConfig }: CallChannel,
     onEvent: (event: CallEvent) => void
   ): Effect.fn.Return<
     RpcChannelMessage,
     CallFailure,
-    Scope.Scope | RpcRegistry | RpcHandles | Services
+    Scope.Scope | RpcRegistry | RpcHandle | Services
   > {
     if (Option.isNone(maybeConfig)) {
       return yield* unknownFailure(UNREADABLE_CONFIG)
@@ -163,14 +168,14 @@ const openCall = Effect.fnUntraced(
       Descriptors.parseRequest(method.input, config.requestJson),
       (error) => unknownFailure(error.message)
     )
-    const sentJson = yield* Effect.try({
+    const submittedJson = yield* Effect.try({
       try: () => formatWireJson(method, request),
       catch: describeCallFailure,
     })
 
-    yield* acquireCall(channelId, transport.start(client, service, method, request, onEvent))
+    yield* acquireCall(transport.start(client, service, method, request, onEvent))
 
-    return RpcChannelMessage.SucceededOpenCall({ sent: yield* stampJson(sentJson) })
+    return RpcChannelMessage.SucceededOpenCall({ submitted: yield* stampJson(submittedJson) })
   },
   Effect.catch((failure) =>
     Effect.map(reportError(failure), (error) => RpcChannelMessage.FailedOpenCall({ error }))
@@ -180,10 +185,11 @@ const openCall = Effect.fnUntraced(
 /**
  * The live side of a channel over a given transport.
  *
- * Opens the call the channel's config names and keeps it filed under the channel's id until
- * the scope closes, which stops it. Emits whether the call opened, then what it reports:
- * responses in windows of about a tenth of a second, its end, its failure. A call that cannot
- * be opened is a `FailedOpenCall` message, never a failure of the Effect.
+ * Opens the call the channel's config names and keeps it in the card's {@link RpcHandle} slot
+ * until the scope closes, which stops it. Emits whether the call could be started, then what
+ * it reports: how far its requests went out on the wire, responses in windows of about a
+ * tenth of a second, its end, its failure. A call that cannot be started is a
+ * `FailedOpenCall` message, never a failure of the Effect.
  *
  * The call's events are offered to a queue from its listener, which runs outside any fiber;
  * the queue exists before the call starts, so nothing it reports before forwarding begins is
@@ -193,7 +199,7 @@ export const makeConnect = <Client, Services>(transport: CallTransport<Client, S
   Effect.fnUntraced(function* (
     channel: CallChannel,
     emit: (message: RpcChannelMessage) => void
-  ): Effect.fn.Return<void, never, Scope.Scope | RpcRegistry | RpcHandles | Services> {
+  ): Effect.fn.Return<void, never, Scope.Scope | RpcRegistry | RpcHandle | Services> {
     const events = yield* Effect.acquireRelease(Queue.unbounded<CallEvent>(), Queue.shutdown)
 
     const opened = yield* openCall(transport, channel, (event) => {
@@ -209,7 +215,7 @@ export const makeConnect = <Client, Services>(transport: CallTransport<Client, S
 export const connect: ChannelConnect<
   CallChannel,
   RpcChannelMessage,
-  RpcRegistry | RpcHandles | DxLinkClient
+  RpcRegistry | RpcHandle | DxLinkClient
 > = makeConnect({
   client: DxLinkClient.useSync((client) => client),
   start: startCall,

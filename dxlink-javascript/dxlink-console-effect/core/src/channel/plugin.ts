@@ -48,8 +48,8 @@ export type ChannelRequestEvents = typeof ChannelRequestEvents.Type
 /**
  * The props of a plugin's Channel component.
  *
- * - `channelId`: the card's own sequential id. It is unique among the console's cards, and is
- *   the address a plugin's `ChannelHandles` file the channel's live dxLink object under.
+ * - `channelId`: the card's own sequential id, unique among the console's cards. The channel's
+ *   live dxLink object needs no address: it is kept in a card-local `ChannelHandleSlot`.
  * - `config`: the config the plugin's Request emitted, as JSON. Decode it in `init` with the
  *   plugin's {@link makeChannelConfig} codec.
  */
@@ -72,7 +72,8 @@ export type ChannelRequestComponent = Component.Mountable<{}, ChannelRequestEven
  * A plugin's Channel component: one card.
  *
  * It takes {@link ChannelProps}, emits nothing, and requires {@link DxLinkClient} only: it
- * provides its own Layers (its Commands, its `ChannelHandles`) with `Component.provide`. It
+ * provides its own Layers (its Commands, its `ChannelHandleSlot`) with `Component.provide`,
+ * the slot and the Commands that read it `{ local: true }` so each card gets its own. It
  * draws the whole card with `Kit.ChannelCard` and runs its live work with `channelLive`.
  * The console treats it as a failure boundary: a channel that fails shows a failed card and
  * its cause goes to the connection's error log.

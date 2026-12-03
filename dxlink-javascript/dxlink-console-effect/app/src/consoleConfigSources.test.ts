@@ -1,8 +1,12 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Effect } from 'effect'
 
+import { MAX_KEEPALIVE_SECONDS } from '@dxfeed/dxlink-console-effect-core'
+
 import { collectWarnings } from './collectWarnings.fixture'
 import { readInjectedConfig, readSearchConfig } from './consoleConfigSources'
+
+/** The bound core's connection form puts on a keepalive, in seconds (2^31 - 1 ms). */
 
 describe('readSearchConfig', () => {
   it.effect('reads the three supported parameters', () =>
@@ -174,7 +178,7 @@ describe('readInjectedConfig', () => {
     })
   )
 
-  it.effect('rejects keepalive timings that are not whole non-negative seconds', () =>
+  it.effect('rejects keepalive timings that are not whole seconds', () =>
     Effect.gen(function* () {
       const { value, warnings } = yield* collectWarnings(
         readInjectedConfig({
@@ -184,6 +188,64 @@ describe('readInjectedConfig', () => {
 
       assert.deepStrictEqual(value.core, { keepalive: { acceptTimeout: 30 } })
       assert.strictEqual(warnings.length, 2)
+    })
+  )
+
+  it.effect('rejects a zero keepalive timing, with a warning', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: { keepalive: { interval: 0, timeout: 20 } } })
+      )
+
+      assert.deepStrictEqual(value.core, { keepalive: { timeout: 20 } })
+      assert.deepStrictEqual(warnings, [
+        `Console configuration: \`keepalive.interval\` must be a whole number of seconds from 1 to ${MAX_KEEPALIVE_SECONDS}; falling back to the default.`,
+      ])
+    })
+  )
+
+  it.effect('rejects a negative keepalive timing, with a warning', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({ __DXLINK_CONFIG__: { keepalive: { acceptTimeout: -5 } } })
+      )
+
+      assert.deepStrictEqual(value, { core: {} })
+      assert.deepStrictEqual(warnings, [
+        `Console configuration: \`keepalive.acceptTimeout\` must be a whole number of seconds from 1 to ${MAX_KEEPALIVE_SECONDS}; falling back to the default.`,
+      ])
+    })
+  )
+
+  it.effect('rejects a keepalive timing longer than a browser timer can wait', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({
+          __DXLINK_CONFIG__: { keepalive: { interval: 10, timeout: MAX_KEEPALIVE_SECONDS + 1 } },
+        })
+      )
+
+      assert.deepStrictEqual(value.core, { keepalive: { interval: 10 } })
+      assert.deepStrictEqual(warnings, [
+        `Console configuration: \`keepalive.timeout\` must be a whole number of seconds from 1 to ${MAX_KEEPALIVE_SECONDS}; falling back to the default.`,
+      ])
+    })
+  )
+
+  it.effect('accepts keepalive timings at both ends of the range', () =>
+    Effect.gen(function* () {
+      const { value, warnings } = yield* collectWarnings(
+        readInjectedConfig({
+          __DXLINK_CONFIG__: {
+            keepalive: { interval: 1, timeout: MAX_KEEPALIVE_SECONDS, acceptTimeout: 1 },
+          },
+        })
+      )
+
+      assert.deepStrictEqual(value.core, {
+        keepalive: { interval: 1, timeout: MAX_KEEPALIVE_SECONDS, acceptTimeout: 1 },
+      })
+      assert.deepStrictEqual(warnings, [])
     })
   )
 

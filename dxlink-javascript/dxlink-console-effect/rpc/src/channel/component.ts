@@ -7,13 +7,14 @@ import {
   Kit,
   channelLive,
   clearErrors,
+  isChannelCardOpen,
   prependError,
   toggleChannelCard,
   withChannelErrorList,
 } from '@dxfeed/dxlink-console-effect-core'
 
 import { RpcConfigCodec, Validation } from '../request/model'
-import { type RegistryStore, RpcHandles, RpcRegistry } from '../service'
+import { type RegistryStore, RpcHandle, RpcRegistry } from '../service'
 import { SendRequest, ValidateSendRequest } from './command'
 import { connect } from './connect'
 import { RpcChannelMessage } from './message'
@@ -29,6 +30,7 @@ import {
   close,
   end,
   fail,
+  markSent,
   open,
   recordRequest,
   recordResponses,
@@ -61,22 +63,24 @@ const awaitingSendVerdict = (model: RpcChannelModel): RpcChannelModel =>
 export const RpcChannelNoDeps = RpcChannelDef.make({
   init: ($) => openingModel(RpcConfigCodec.decode($.props.config)),
   update: {
-    SucceededOpenCall: ($, { sent }) => {
+    SucceededOpenCall: ($, { submitted }) => {
       if (isClosed($.model)) {
         return $.model
       }
-      const opened = open($.model, sent)
+      const opened = open($.model, submitted)
 
       return opened.callState === 'Active' && isBidirectional(opened)
         ? $.set(awaitingSendVerdict(opened)).run(
-            ValidateSendRequest.make({ channelId: $.props.channelId, json: opened.sendJson })
+            ValidateSendRequest.make({ json: opened.sendJson })
           )
         : opened
     },
     FailedOpenCall: ($, { error }) => (isClosed($.model) ? $.model : fail($.model, error)),
+    SentRequests: ($, { throughSeq }) =>
+      isClosed($.model) ? $.model : markSent($.model, throughSeq),
     ReceivedResponses: ($, { responses }) =>
       isClosed($.model) ? $.model : recordResponses($.model, responses),
-    EndedCall: ($) => end($.model),
+    EndedCall: ($) => (isClosed($.model) ? $.model : end($.model)),
     FailedCall: ($, { error }) => (isClosed($.model) ? $.model : fail($.model, error)),
     FailedChannelConnector: ($, { error }) =>
       close(UiStruct.evolve($.model, { errorLog: (log) => prependError(log, error) })),
@@ -85,7 +89,7 @@ export const RpcChannelNoDeps = RpcChannelDef.make({
     UpdatedSendJson: ($, { value }) => {
       if ($.model.callState === 'Active') {
         return $.evolve({ sendJson: value, sendValidation: Validation.Pending() }).run(
-          ValidateSendRequest.make({ channelId: $.props.channelId, json: value })
+          ValidateSendRequest.make({ json: value })
         )
       }
 
@@ -95,16 +99,14 @@ export const RpcChannelNoDeps = RpcChannelDef.make({
     },
     SucceededValidateSendRequest: ($, { json, maybeError }) =>
       isClosed($.model) ? $.model : withSendVerdict($.model, json, maybeError),
-    // NOTE: a call the Model holds as active but the handles do not have is gone, so it
-    // is reported and ended rather than left looking sendable.
+    // NOTE: a call the Model holds as active but the card's slot does not have is gone, so
+    // it is reported and ended rather than left looking sendable.
     FailedValidateSendRequest: ($, { error }) =>
       $.model.callState === 'Active' ? fail($.model, error) : $.model,
     ClickedSend: ($) =>
-      canSend($.model)
-        ? $.run(SendRequest.make({ channelId: $.props.channelId, json: $.model.sendJson }))
-        : $.model,
-    SucceededSendRequest: ($, { sent }) =>
-      isClosed($.model) ? $.model : recordRequest($.model, sent),
+      canSend($.model) ? $.run(SendRequest.make({ json: $.model.sendJson })) : $.model,
+    SucceededSendRequest: ($, { submitted, seq, isOnWire }) =>
+      isClosed($.model) ? $.model : recordRequest($.model, submitted, seq, isOnWire),
     // NOTE: a request the channel rejects is reported on the card and ends the call, so a
     // typo in the editor cannot take anything else down.
     FailedSendRequest: ($, { error }) => (isClosed($.model) ? $.model : fail($.model, error)),
@@ -116,11 +118,11 @@ export const RpcChannelNoDeps = RpcChannelDef.make({
     RequestedCloseCardErrors: ($) => $.evolve({ card: withChannelErrorList(false) }),
   },
   subscriptions: ({ model, props }) => [
-    model.card._tag === 'Open' &&
+    isChannelCardOpen(model.card) &&
       needsConnection(model) &&
       channelLive({
         channelId: props.channelId,
-        channel: { channelId: props.channelId, maybeConfig: model.maybeConfig },
+        channel: { maybeConfig: model.maybeConfig },
         connect,
         onDefect: (error) => RpcChannelMessage.FailedChannelConnector({ error }),
       }),
@@ -137,16 +139,24 @@ export const RpcChannelNoDeps = RpcChannelDef.make({
       onClearErrors: RpcChannelMessage.ClickedClearCardErrors(),
       onRequestedOpenErrors: RpcChannelMessage.RequestedOpenCardErrors(),
       onRequestedCloseErrors: RpcChannelMessage.RequestedCloseCardErrors(),
+      // NOTE: a closed card draws the same body as a record: what was exchanged, with no
+      // send box.
       children: [ChannelBody(h, model)],
     }),
 })
 
-/** The RPC channel with its Commands and live-call handles, over the plugin's registry store. */
+/**
+ * The RPC channel over the plugin's registry store, which every card shares. Each card builds
+ * its own call slot and the Commands that read it — `{ local: true }`, one instance per card,
+ * released when it unmounts — so a Command acts on the call of the card that issued it.
+ */
 export const makeRpcChannel = (store: RegistryStore) =>
   RpcChannelNoDeps.pipe(
     Component.provide(
       Layer.mergeAll(ValidateSendRequest.layer, SendRequest.layer).pipe(
-        Layer.provideMerge(Layer.mergeAll(RpcHandles.layer, RpcRegistry.layerOf(store)))
-      )
-    )
+        Layer.provideMerge(RpcHandle.layer)
+      ),
+      { local: true }
+    ),
+    Component.provide(RpcRegistry.layerOf(store))
   )

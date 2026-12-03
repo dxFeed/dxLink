@@ -10,7 +10,14 @@ import {
 } from '@dxfeed/dxlink-console-effect-core'
 
 import { Validation } from '../request/model'
-import { MAX_MESSAGES, type MessageEntry, type RpcChannelModel, type StampedJson } from './model'
+import {
+  MAX_MESSAGES,
+  type MessageEntry,
+  OPENING_REQUEST_SEQ,
+  type RequestEntry,
+  type RpcChannelModel,
+  type StampedJson,
+} from './model'
 
 /** Prepend messages, given oldest first, keeping the most recent {@link MAX_MESSAGES}. */
 const prependEntries = (
@@ -30,20 +37,44 @@ const prependEntries = (
     Array.take(MAX_MESSAGES)
   )
 
-export const recordRequest = (model: RpcChannelModel, sent: StampedJson): RpcChannelModel =>
-  UiStruct.evolve(model, {
-    requests: (requests) => prependEntries(requests, [sent], model.nextEntryId),
+/** The requests up to `throughSeq` went out on the wire. Requests go out in order. */
+export const markSent = (model: RpcChannelModel, throughSeq: number): RpcChannelModel =>
+  throughSeq > model.wireSeq ? UiStruct.evolve(model, { wireSeq: throughSeq }) : model
+
+/**
+ * Record a request handed to the call, at its place `seq`; `isOnWire` when it went straight
+ * out on the open channel, which means every request before it did too.
+ */
+export const recordRequest = (
+  model: RpcChannelModel,
+  { time, json }: StampedJson,
+  seq: number,
+  isOnWire: boolean
+): RpcChannelModel => {
+  const entry: RequestEntry = { id: model.nextEntryId, seq, time, json }
+  const recorded = UiStruct.evolve(model, {
+    requests: (requests) => Array.take(Array.prepend(requests, entry), MAX_MESSAGES),
     nextEntryId: (nextEntryId) => nextEntryId + 1,
   })
 
+  return isOnWire ? markSent(recorded, seq) : recorded
+}
+
+/**
+ * Record responses. A response means the channel opened, so the opening request went out,
+ * which is the only sign of that for a call that is not bidirectional.
+ */
 export const recordResponses = (
   model: RpcChannelModel,
   responses: ReadonlyArray<StampedJson>
 ): RpcChannelModel =>
-  UiStruct.evolve(model, {
-    responses: (entries) => prependEntries(entries, responses, model.nextEntryId),
-    nextEntryId: (nextEntryId) => nextEntryId + responses.length,
-  })
+  markSent(
+    UiStruct.evolve(model, {
+      responses: (entries) => prependEntries(entries, responses, model.nextEntryId),
+      nextEntryId: (nextEntryId) => nextEntryId + responses.length,
+    }),
+    Array.isReadonlyArrayEmpty(responses) ? 0 : OPENING_REQUEST_SEQ
+  )
 
 export const fail = (model: RpcChannelModel, error: ReportedError): RpcChannelModel =>
   UiStruct.evolve(model, {
@@ -51,9 +82,12 @@ export const fail = (model: RpcChannelModel, error: ReportedError): RpcChannelMo
     callState: 'Failed',
   })
 
-/** The call reported that it opened: record the request it opened with. */
-export const open = (model: RpcChannelModel, sent: StampedJson): RpcChannelModel =>
-  UiStruct.evolve(recordRequest(model, sent), {
+/**
+ * The call reported that it was started: record the request it opened with, submitted locally
+ * until the channel opens.
+ */
+export const open = (model: RpcChannelModel, submitted: StampedJson): RpcChannelModel =>
+  UiStruct.evolve(recordRequest(model, submitted, OPENING_REQUEST_SEQ, false), {
     callState: (callState) => (callState === 'Opening' ? 'Active' : callState),
   })
 
@@ -83,11 +117,17 @@ export const withSendVerdict = (
     : model
 
 /**
- * The channel once the user closed its card: nothing can be sent and nothing the call
- * reports is shown. Unlisting its live side releases the call.
+ * The channel once the user closed its card: a read-only record of what was exchanged, to
+ * which nothing can be sent and nothing the call reports is added. Unlisting its live side
+ * releases the call. A call that was still running is `Closed`; one that had already
+ * completed or failed keeps that outcome.
  */
 export const close = (model: RpcChannelModel): RpcChannelModel =>
-  UiStruct.evolve(model, { callState: 'Closed', card: closeChannelCard })
+  UiStruct.evolve(model, {
+    callState: (callState) =>
+      callState === 'Opening' || callState === 'Active' ? 'Closed' : callState,
+    card: closeChannelCard,
+  })
 
 const statusOf = (model: RpcChannelModel): ChannelStatus =>
   Match.value(model.callState).pipe(

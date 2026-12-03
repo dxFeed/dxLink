@@ -1,12 +1,12 @@
 import { Effect, Layer } from 'effect'
 
 import { registryOf } from './domain/descriptors.fixture'
-import { RpcHandles, RpcRegistry, makeRegistryStore } from './service'
+import { RpcHandle, RpcRegistry, makeRegistryStore } from './service'
 
-/** The plugin's own services, built fresh each time the Layer is provided. */
-export const rpcTestLayer: Layer.Layer<RpcRegistry | RpcHandles> = Layer.mergeAll(
+/** The plugin's own services — a registry store and one card's call slot — built fresh each time the Layer is provided. */
+export const rpcTestLayer: Layer.Layer<RpcRegistry | RpcHandle> = Layer.mergeAll(
   Layer.sync(RpcRegistry, makeRegistryStore),
-  RpcHandles.layer
+  RpcHandle.layer
 )
 
 /** Retain the registry of the test descriptor set and return its identity. */

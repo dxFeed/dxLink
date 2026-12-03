@@ -2,6 +2,8 @@ import { Option } from 'effect'
 import { describe, expect, test } from 'vitest'
 
 import {
+  type EventsByType,
+  type FeedEvent,
   FeedSubscription,
   buildAcceptEventFields,
   buildColumns,
@@ -107,6 +109,86 @@ describe('upsertEvents', () => {
     expect(Object.keys(events)).toEqual(['Order', 'Quote'])
     expect(Object.keys(events['Order'] ?? {})).toEqual(['AAPL#NTV', 'AAPL#DEX'])
     expect(events['Order']?.['AAPL#NTV']?.['price']).toBe(4)
+  })
+
+  /** The table one event at a time, copying the whole table for each: what a batch must equal. */
+  const upsertOneByOne = (events: EventsByType, batch: ReadonlyArray<FeedEvent>): EventsByType =>
+    batch.reduce<EventsByType>(
+      (table, event) => ({
+        ...table,
+        [eventType(event)]: { ...table[eventType(event)], [eventKey(event)]: event },
+      }),
+      events
+    )
+
+  test('a batch builds the table that its events one at a time would build', () => {
+    const before = upsertEvents({}, [
+      { eventType: 'Trade', eventSymbol: 'MSFT', price: 1 },
+      { eventType: 'Quote', eventSymbol: 'AAPL', bidPrice: 1 },
+    ])
+    const batch = Array.from({ length: 200 }, (_, index) =>
+      index % 4 === 0
+        ? {
+            eventType: 'Order',
+            eventSymbol: `S${index % 9}`,
+            source: index % 8 === 0 ? 'NTV' : 'DEX',
+          }
+        : { eventType: index % 3 === 0 ? 'Trade' : 'Quote', eventSymbol: `S${index % 13}`, index }
+    )
+
+    const batched = upsertEvents(before, batch)
+    const oneByOne = upsertOneByOne(before, batch)
+
+    expect(batched).toEqual(oneByOne)
+    expect(Object.keys(batched)).toEqual(Object.keys(oneByOne))
+    for (const type of Object.keys(oneByOne)) {
+      expect(Object.keys(batched[type] ?? {})).toEqual(Object.keys(oneByOne[type] ?? {}))
+    }
+  })
+
+  test('copies the rows of each type a batch touches once, and leaves the others as they were', () => {
+    const before = upsertEvents({}, [
+      { eventType: 'Quote', eventSymbol: 'AAPL', bidPrice: 1 },
+      { eventType: 'Trade', eventSymbol: 'AAPL', price: 1 },
+    ])
+    const copies = { Quote: 0 }
+    const quotes = new Proxy(before['Quote'] ?? {}, {
+      ownKeys: (target) => {
+        copies.Quote += 1
+
+        return Reflect.ownKeys(target)
+      },
+    })
+    const watched: EventsByType = { ...before, Quote: quotes }
+
+    const after = upsertEvents(
+      watched,
+      Array.from({ length: 100 }, (_, index) => ({
+        eventType: 'Quote',
+        eventSymbol: `S${index % 10}`,
+        bidPrice: index,
+      }))
+    )
+
+    expect(copies.Quote).toBe(1)
+    expect(Object.keys(after['Quote'] ?? {})).toHaveLength(11)
+    expect(after['Trade']).toBe(before['Trade'])
+    expect(before['Quote']).toEqual({
+      AAPL: { eventType: 'Quote', eventSymbol: 'AAPL', bidPrice: 1 },
+    })
+  })
+
+  test('an empty batch leaves the table as it was', () => {
+    const before = upsertEvents({}, [{ eventType: 'Quote', eventSymbol: 'AAPL' }])
+
+    expect(upsertEvents(before, [])).toBe(before)
+  })
+
+  test('a symbol that names an object property is a row like any other', () => {
+    const events = upsertEvents({}, [{ eventType: 'Quote', eventSymbol: '__proto__', bidPrice: 1 }])
+
+    expect(Object.keys(events['Quote'] ?? {})).toEqual(['__proto__'])
+    expect(Object.getPrototypeOf(events['Quote'])).toBe(Object.prototype)
   })
 })
 

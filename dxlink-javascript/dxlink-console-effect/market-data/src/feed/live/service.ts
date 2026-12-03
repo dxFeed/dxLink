@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, type MutableRef } from 'effect'
 
 import type { DXLinkFeed, FeedContract } from '@dxfeed/dxlink-api'
-import { type ChannelHandles, makeChannelHandles } from '@dxfeed/dxlink-console-effect-core'
+import { type ChannelHandleSlot, makeChannelHandleSlot } from '@dxfeed/dxlink-console-effect-core'
 
 import type { Candles } from '../domain'
 
@@ -15,7 +15,7 @@ import type { Candles } from '../domain'
  * it synchronously, outside any Effect, at the moment a series is reported: stamping it later,
  * when the batch is flushed, would credit a series of the previous subscription to the next.
  */
-export type FeedHandle =
+export type LiveFeed =
   | Readonly<{ _tag: 'Feed'; feed: DXLinkFeed<FeedContract.AUTO> }>
   | Readonly<{
       _tag: 'Candles'
@@ -24,15 +24,16 @@ export type FeedHandle =
     }>
 
 /**
- * The handles of the connected FEED channels, by the id of their card. The FEED Channel
- * component provides it, so one instance serves every FEED card of a session; a handle is in
- * it exactly while its channel is connected.
+ * The live objects of one FEED card, while its channel is connected. The FEED Channel
+ * component provides it with `{ local: true }`, together with the Commands that read it, so
+ * each card has a slot of its own and a Command acts on the channel of the card that issued
+ * it.
  */
-export class FeedHandles extends Context.Service<FeedHandles, ChannelHandles<FeedHandle>>()(
-  '@dxfeed/dxlink-console-effect-market-data/feed/live/FeedHandles'
+export class FeedHandle extends Context.Service<FeedHandle, ChannelHandleSlot<LiveFeed>>()(
+  '@dxfeed/dxlink-console-effect-market-data/feed/live/FeedHandle'
 ) {
-  static readonly layer: Layer.Layer<FeedHandles> = Layer.effect(
-    FeedHandles,
-    Effect.map(makeChannelHandles<FeedHandle>(), FeedHandles.of)
+  static readonly layer: Layer.Layer<FeedHandle> = Layer.effect(
+    FeedHandle,
+    Effect.map(makeChannelHandleSlot<LiveFeed>(), FeedHandle.of)
   )
 }

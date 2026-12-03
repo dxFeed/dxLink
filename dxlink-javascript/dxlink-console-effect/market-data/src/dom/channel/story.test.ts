@@ -222,7 +222,6 @@ describe('channel', () => {
         .send(DomChannelMessage.ClickedApplyConfiguration())
         .expectExact(
           ConfigureDomChannel.make({
-            channelId: '7',
             maybeAggregationPeriod: Option.some(0),
             maybeDepthLimit: Option.none(),
             maybeOrderFields: Option.some(['price', 'size', 'time']),
@@ -242,7 +241,6 @@ describe('channel', () => {
         .send(DomChannelMessage.ClickedApplyConfiguration())
         .expectExact(
           ConfigureDomChannel.make({
-            channelId: '7',
             maybeAggregationPeriod: Option.none(),
             maybeDepthLimit: Option.none(),
             maybeOrderFields: Option.none(),
@@ -282,7 +280,10 @@ describe('channel', () => {
       const s = yield* Story.make(DomChannelNoDeps, props)
       s.given(openedModel).send(DomChannelMessage.ClickedCloseCard())
 
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
       assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.some(3)))
       assert.deepStrictEqual(s.subscriptions, [])
       expect(summarize(s.model)).toEqual({
@@ -292,6 +293,31 @@ describe('channel', () => {
         parameters: {},
         errors: [],
       })
+    })
+  )
+
+  it.effect('closing the card keeps the last book, and expanding it again stays offline', () =>
+    Effect.gen(function* () {
+      const snapshot = { time: 5, bids: [{ price: 99, maybeSize: Option.some(1) }], asks: [] }
+      const s = yield* Story.make(DomChannelNoDeps, props)
+      s.given(openedModel)
+        .send(DomChannelMessage.ReceivedSnapshot({ snapshot }))
+        .send(DomChannelMessage.ClickedCloseCard())
+
+      assert.deepStrictEqual(
+        s.model.lifecycle,
+        Lifecycle.Closed({
+          maybeProtocolChannelId: Option.some(3),
+          maybeSnapshot: Option.some(snapshot),
+        })
+      )
+      s.send(DomChannelMessage.ClickedToggleCard()).send(DomChannelMessage.ClickedToggleCard())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
+      assert.deepStrictEqual(s.subscriptions, [])
+      s.expectNone()
     })
   )
 
@@ -329,7 +355,10 @@ describe('channel', () => {
       const s = yield* Story.make(DomChannelNoDeps, props)
       s.given(openedModel).send(DomChannelMessage.FailedConnector({ error }))
 
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
       assert.deepStrictEqual(s.model.lifecycle, closedRecord(Option.some(3)))
       assert.deepStrictEqual(s.model.errorLog.errors, [{ id: 1, ...error }])
       assert.deepStrictEqual(s.subscriptions, [])

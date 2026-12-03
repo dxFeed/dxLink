@@ -1,5 +1,7 @@
 import { Array, Effect, Option, Predicate, Schema, String, pipe } from 'effect'
 
+import { MAX_KEEPALIVE_SECONDS } from '@dxfeed/dxlink-console-effect-core'
+
 import {
   type ConsoleConfigInput,
   type ConsoleConfigLock,
@@ -28,8 +30,12 @@ const DESCRIPTOR_SET_URL_LOCK = 'descriptorSetUrl'
 /** A setting written as text: trimmed, and never blank. */
 const SettingText = Schema.Trim.pipe(Schema.decodeTo(Schema.NonEmptyString))
 
-/** Keepalive timings are whole seconds; anything else is a mistake worth reporting. */
-const Seconds = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+/**
+ * Keepalive timings are whole seconds from 1 to {@link MAX_KEEPALIVE_SECONDS}, the range the
+ * connection form accepts: zero would schedule the client's keepalive at once, and a longer
+ * delay overflows the browser's timer. Anything else is a mistake worth reporting.
+ */
+const Seconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_KEEPALIVE_SECONDS }))
 
 const SettingObject = Schema.Record(Schema.String, Schema.Unknown)
 
@@ -81,7 +87,7 @@ const readKeepalive = Effect.fnUntraced(function* (
     readSetting(
       maybeRecord.value[key],
       decodeSeconds,
-      `\`keepalive.${key}\` must be a whole number of seconds`
+      `\`keepalive.${key}\` must be a whole number of seconds from 1 to ${MAX_KEEPALIVE_SECONDS}`
     )
   const keepalive: Partial<KeepaliveConfig> = {
     ...some(yield* read('interval'), (interval) => ({ interval })),

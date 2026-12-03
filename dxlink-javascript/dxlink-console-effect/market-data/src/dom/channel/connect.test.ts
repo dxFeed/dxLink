@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Exit, Layer, Option, Queue, Scope } from 'effect'
+import { Effect, Exit, Layer, Option, Scope } from 'effect'
 import { TestClock } from 'effect/testing'
 
 import {
@@ -14,7 +14,7 @@ import {
 } from '@dxfeed/dxlink-api'
 import { DxLinkClient } from '@dxfeed/dxlink-console-effect-core'
 
-import { DomHandles } from '../service'
+import { DomHandle } from '../service'
 import { ConfigureDomChannel } from './command'
 import {
   DomEvent,
@@ -23,6 +23,8 @@ import {
   connect,
   connectWith,
   forwardEvents,
+  makeDomBuffer,
+  mergeDomEvent,
 } from './connect'
 import { DomChannelMessage as Message } from './message'
 
@@ -34,13 +36,18 @@ const snapshotMessage = (time: number) =>
 
 const config = { symbol: 'AAPL', source: 'ntv, glbx', feed: '', space: '' }
 
-const channelTarget = { channelId: '7', config }
-
 /** Longer than one batching window, so everything offered before it has been emitted. */
 const settle = TestClock.adjust('250 millis')
 
-const run = <A>(effect: Effect.Effect<A, never, DomHandles>): Effect.Effect<A> =>
-  Effect.provide(effect, DomHandles.layer)
+const run = <A>(effect: Effect.Effect<A, never, DomHandle>): Effect.Effect<A> =>
+  Effect.provide(effect, DomHandle.layer)
+
+/** Whether the card's slot holds a live channel. */
+const slotHolds = Effect.gen(function* () {
+  const slot = yield* DomHandle
+
+  return Option.isSome(yield* slot.get)
+})
 
 /**
  * The server's end of one protocol channel, with no connection behind it: it keeps the
@@ -133,12 +140,12 @@ const connected = <A, R = never>(
   server: ReturnType<typeof makeServer>,
   emitted: Array<Message>,
   whileConnected: (scope: Scope.Closeable) => Effect.Effect<A, never, R>
-): Effect.Effect<A, never, DomHandles | R> =>
+): Effect.Effect<A, never, DomHandle | R> =>
   Effect.gen(function* () {
     const scope = yield* Scope.make()
     yield* Effect.forkIn(
       Effect.scoped(
-        connectWith(server.client, channelTarget, (message) => {
+        connectWith(server.client, config, (message) => {
           emitted.push(message)
         })
       ),
@@ -179,20 +186,20 @@ describe('forwardEvents', () => {
 
         yield* Effect.scoped(
           Effect.gen(function* () {
-            const events = yield* Queue.unbounded<DomEvent>()
+            const events = yield* makeDomBuffer
             yield* Effect.forkScoped(
               forwardEvents(events, (message) => {
                 emitted.push(message)
               })
             )
 
-            yield* Queue.offerAll(events, [
-              snapshotEvent(1),
-              DomEvent.ChangedState({ channelState: DXLinkChannelState.OPENED }),
-              snapshotEvent(2),
-              DomEvent.Failed({ type: 'BAD_ACTION', message: 'no' }),
-              snapshotEvent(3),
-            ])
+            yield* Effect.sync(() => {
+              events.offer(snapshotEvent(1))
+              events.offer(DomEvent.ChangedState({ channelState: DXLinkChannelState.OPENED }))
+              events.offer(snapshotEvent(2))
+              events.offer(DomEvent.Failed({ type: 'BAD_ACTION', message: 'no' }))
+              events.offer(snapshotEvent(3))
+            })
             expect(emitted).toEqual([])
             yield* settle
           })
@@ -215,16 +222,16 @@ describe('forwardEvents', () => {
 
       yield* Effect.scoped(
         Effect.gen(function* () {
-          const events = yield* Queue.unbounded<DomEvent>()
+          const events = yield* makeDomBuffer
           yield* Effect.forkScoped(
             forwardEvents(events, (message) => {
               emitted.push(message)
             })
           )
 
-          yield* Queue.offer(events, snapshotEvent(1))
+          yield* Effect.sync(() => events.offer(snapshotEvent(1)))
           yield* settle
-          yield* Queue.offer(events, snapshotEvent(2))
+          yield* Effect.sync(() => events.offer(snapshotEvent(2)))
           yield* settle
         })
       )
@@ -232,6 +239,60 @@ describe('forwardEvents', () => {
       expect(emitted).toEqual([snapshotMessage(1), snapshotMessage(2)])
     })
   )
+
+  it.effect('nothing after the protocol closed the channel is emitted', () =>
+    Effect.gen(function* () {
+      const emitted: Array<Message> = []
+      const closed = DomEvent.ChangedState({ channelState: DXLinkChannelState.CLOSED })
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* makeDomBuffer
+          yield* Effect.forkScoped(
+            forwardEvents(events, (message) => {
+              emitted.push(message)
+            })
+          )
+
+          yield* Effect.sync(() => {
+            events.offer(snapshotEvent(1))
+            events.offer(closed)
+            events.offer(snapshotEvent(2))
+          })
+          yield* settle
+        })
+      )
+
+      expect(emitted).toEqual([
+        snapshotMessage(1),
+        Message.ChangedChannelState({ channelState: DXLinkChannelState.CLOSED }),
+      ])
+    })
+  )
+})
+
+describe('mergeDomEvent', () => {
+  it('a burst of snapshots waits as one book, the latest, while every other event keeps its order', () => {
+    const opened = DomEvent.ChangedState({ channelState: DXLinkChannelState.OPENED })
+    const failed = DomEvent.Failed({ type: 'BAD_ACTION', message: 'no' })
+    const requested = DomEvent.ChangedState({ channelState: DXLinkChannelState.REQUESTED })
+    const pending: Array<DomEvent> = []
+
+    for (let time = 0; time < 5000; time++) {
+      mergeDomEvent(pending, snapshotEvent(time))
+      if (time === 10) {
+        mergeDomEvent(pending, opened)
+      }
+      if (time === 20) {
+        mergeDomEvent(pending, failed)
+      }
+      if (time === 4000) {
+        mergeDomEvent(pending, requested)
+      }
+    }
+
+    expect(pending).toEqual([opened, failed, requested, snapshotEvent(4999)])
+  })
 })
 
 describe('acquireHandle', () => {
@@ -239,17 +300,14 @@ describe('acquireHandle', () => {
     Effect.gen(function* () {
       const result = yield* run(
         Effect.gen(function* () {
-          const handles = yield* DomHandles
-          const exit = yield* Effect.exit(
-            Effect.scoped(acquireHandle(handles, '7', Effect.fail('no channel')))
-          )
+          const exit = yield* Effect.exit(Effect.scoped(acquireHandle(Effect.fail('no channel'))))
 
-          return { exit, maybeHandle: yield* handles.get('7') }
+          return { exit, isHeld: yield* slotHolds }
         })
       )
 
       expect(result.exit).toEqual(Exit.fail('no channel'))
-      expect(result.maybeHandle).toEqual(Option.none())
+      expect(result.isHeld).toBe(false)
     })
   )
 })
@@ -289,30 +347,29 @@ describe('connectWith', () => {
     })
   )
 
-  it.effect('the handle is registered while connected and gone once the scope closes', () =>
-    Effect.gen(function* () {
-      const server = makeServer()
+  it.effect(
+    "the channel is in the card's slot while connected and gone once the scope closes",
+    () =>
+      Effect.gen(function* () {
+        const server = makeServer()
 
-      const result = yield* run(
-        Effect.gen(function* () {
-          const handles = yield* DomHandles
-          const whileConnected = yield* connected(server, [], () =>
-            Effect.gen(function* () {
-              const maybeHandle = yield* handles.get('7')
+        const result = yield* run(
+          Effect.gen(function* () {
+            const whileConnected = yield* connected(server, [], () =>
+              Effect.gen(function* () {
+                return { isHeld: yield* slotHolds, closes: server.closes.length }
+              })
+            )
 
-              return { maybeHandle, closes: server.closes.length }
-            })
-          )
+            return { whileConnected, afterwards: yield* slotHolds }
+          })
+        )
 
-          return { whileConnected, afterwards: yield* handles.get('7') }
-        })
-      )
-
-      expect(Option.isSome(result.whileConnected.maybeHandle)).toBe(true)
-      expect(result.whileConnected.closes).toBe(0)
-      expect(result.afterwards).toEqual(Option.none())
-      expect(server.closes).toEqual(['closed'])
-    })
+        expect(result.whileConnected.isHeld).toBe(true)
+        expect(result.whileConnected.closes).toBe(0)
+        expect(result.afterwards).toBe(false)
+        expect(server.closes).toEqual(['closed'])
+      })
   )
 
   it.effect('snapshots the server sends within one window reach the Model as the latest one', () =>
@@ -378,17 +435,11 @@ describe('connectWith', () => {
         const emitted: Array<Message> = []
 
         const result = yield* run(
-          Effect.gen(function* () {
-            const handles = yield* DomHandles
-
-            return yield* connected(server, emitted, () =>
-              Effect.gen(function* () {
-                const maybeHandle = yield* handles.get('7')
-
-                return { maybeHandle, closes: server.closes.length }
-              })
-            )
-          })
+          connected(server, emitted, () =>
+            Effect.gen(function* () {
+              return { isHeld: yield* slotHolds, closes: server.closes.length }
+            })
+          )
         )
 
         expect(emitted).toEqual([
@@ -397,7 +448,7 @@ describe('connectWith', () => {
             error: { type: 'UNKNOWN', message: 'cannot listen', time: expect.any(String) },
           },
         ])
-        expect(result.maybeHandle).toEqual(Option.none())
+        expect(result.isHeld).toBe(false)
         expect(result.closes).toBe(1)
         expect(server.closes).toEqual(['closed'])
       })
@@ -433,7 +484,7 @@ describe('connect', () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            connect({ channelId: '7', maybeConfig: Option.some(config) }, (message) => {
+            connect({ maybeConfig: Option.some(config) }, (message) => {
               emitted.push(message)
             }),
             { startImmediately: true }
@@ -441,7 +492,7 @@ describe('connect', () => {
           yield* Effect.yieldNow
         })
       ).pipe(
-        Effect.provide(Layer.merge(DomHandles.layer, Layer.succeed(DxLinkClient, server.client)))
+        Effect.provide(Layer.merge(DomHandle.layer, Layer.succeed(DxLinkClient, server.client)))
       )
 
       expect(server.opened.map((channel) => channel.service)).toEqual(['DOM'])
@@ -455,11 +506,11 @@ describe('connect', () => {
       const emitted: Array<Message> = []
 
       yield* Effect.scoped(
-        connect({ channelId: '7', maybeConfig: Option.none() }, (message) => {
+        connect({ maybeConfig: Option.none() }, (message) => {
           emitted.push(message)
         })
       ).pipe(
-        Effect.provide(Layer.merge(DomHandles.layer, Layer.succeed(DxLinkClient, server.client)))
+        Effect.provide(Layer.merge(DomHandle.layer, Layer.succeed(DxLinkClient, server.client)))
       )
 
       expect(emitted).toEqual([
@@ -478,11 +529,13 @@ describe('connect', () => {
 })
 
 describe('ConfigureDomChannel', () => {
-  const runConfigure = <A>(effect: Effect.Effect<A, never, DomHandles | ConfigureDomChannel>) =>
-    Effect.provide(effect, ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandles.layer)))
+  /** What one card provides: its slot, and the Command that reads it. */
+  const cardLayer = ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandle.layer))
+
+  const runConfigure = <A>(effect: Effect.Effect<A, never, DomHandle | ConfigureDomChannel>) =>
+    Effect.provide(effect, cardLayer)
 
   const args = {
-    channelId: '7',
     maybeAggregationPeriod: Option.some(0),
     maybeDepthLimit: Option.none(),
     maybeOrderFields: Option.some(['price', 'time']),
@@ -505,6 +558,51 @@ describe('ConfigureDomChannel', () => {
 
       expect(result).toEqual(Message.SucceededConfigureDomChannel())
       expect(server.sent).toEqual([
+        { type: 'DOM_SETUP', acceptAggregationPeriod: 0, acceptOrderFields: ['price', 'time'] },
+      ])
+    })
+  )
+
+  it.effect('two cards each configure the channel of their own card', () =>
+    Effect.gen(function* () {
+      const first = makeServer()
+      const second = makeServer()
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          // Each card builds its own slot and Command, as `{ local: true }` does per Channel.
+          const firstCard = yield* Layer.build(Layer.fresh(cardLayer))
+          const secondCard = yield* Layer.build(Layer.fresh(cardLayer))
+          const connectIn = (
+            server: ReturnType<typeof makeServer>,
+            card: typeof firstCard,
+            symbol: string
+          ) =>
+            Effect.forkScoped(
+              Effect.scoped(connectWith(server.client, { ...config, symbol }, () => {})).pipe(
+                Effect.provide(card)
+              ),
+              { startImmediately: true }
+            )
+          yield* connectIn(first, firstCard, 'AAPL')
+          yield* connectIn(second, secondCard, 'MSFT')
+          yield* Effect.sync(() => {
+            first.changeState(DXLinkChannelState.OPENED)
+            second.changeState(DXLinkChannelState.OPENED)
+            first.sent.length = 0
+            second.sent.length = 0
+          })
+
+          const result = yield* Effect.provide(ConfigureDomChannel.make(args).effect, secondCard)
+
+          expect(result).toEqual(Message.SucceededConfigureDomChannel())
+        })
+      )
+
+      expect(first.opened.map(({ parameters }) => parameters['symbol'])).toEqual(['AAPL'])
+      expect(second.opened.map(({ parameters }) => parameters['symbol'])).toEqual(['MSFT'])
+      expect(first.sent).toEqual([])
+      expect(second.sent).toEqual([
         { type: 'DOM_SETUP', acceptAggregationPeriod: 0, acceptOrderFields: ['price', 'time'] },
       ])
     })

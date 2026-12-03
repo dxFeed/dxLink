@@ -1,16 +1,19 @@
-import { Effect, Option, Predicate, Result, Schema } from 'effect'
-import { ReplaySubject } from 'rxjs'
+import { Array, Effect, MutableRef, Option, Predicate, Result, Schema } from 'effect'
+import { Observable, type Subscriber } from 'rxjs'
 
 import type { DescMethod, DescService, Message } from '@bufbuild/protobuf'
 import { type DXLinkClient, DXLinkLogLevel } from '@dxfeed/dxlink-api'
 import { createDXLinkDynamicService } from '@dxfeed/dxlink-protobuf-es'
 
+import { MAX_PENDING_REQUESTS, OPENING_REQUEST_SEQ } from './channel/model'
 import { Descriptors } from './domain'
-import type { CallHandle } from './service'
+import type { CallHandle, SendReceipt } from './service'
 
 /** What a live call reports on its own, before it is stamped with a time. */
 export type CallEvent =
   | Readonly<{ _tag: 'Response'; json: string }>
+  /** The requests up to and including `throughSeq` went out on the open channel. */
+  | Readonly<{ _tag: 'Sent'; throughSeq: number }>
   | Readonly<{ _tag: 'Ended' }>
   | Readonly<{ _tag: 'Failed'; type: string; message: string }>
 
@@ -57,15 +60,141 @@ const responseEvent = (method: DescMethod, response: Message): CallEvent =>
     }
   )
 
+export const CALL_NOT_OPEN = 'The call is no longer open.'
+
+/** A request a bidirectional call holds until its channel opens, with its place in the call. */
+type PendingRequest = Readonly<{ seq: number; request: Record<string, unknown> }>
+
+type InputState =
+  /** The transport has not subscribed yet: the channel is not open. */
+  | Readonly<{ _tag: 'Buffering'; pending: ReadonlyArray<PendingRequest> }>
+  /** The channel is open and the transport takes each request as it comes. */
+  | Readonly<{ _tag: 'Forwarding'; subscriber: Subscriber<Record<string, unknown>> }>
+  /** The transport let go of the requests, or the call was stopped. */
+  | Readonly<{ _tag: 'Detached' }>
+
+/**
+ * The request stream of one bidirectional call, as the transport reads it.
+ *
+ * `submit` hands it a request and says where that request went: straight onto the open
+ * channel, or into the pre-open buffer. `complete` ends the stream.
+ */
+export type RequestInput = Readonly<{
+  requests: Observable<Record<string, unknown>>
+  submit: (request: Record<string, unknown>) => Result.Result<SendReceipt, CallFailure>
+  complete: () => void
+}>
+
+/**
+ * The request stream of a bidirectional call.
+ *
+ * The dxLink RPC transport subscribes to a bidirectional call's requests only once the server
+ * has confirmed the channel with CHANNEL_OPENED, and it runs such a call with retry disabled,
+ * so it subscribes at most once. Until then the requests wait here, at most
+ * {@link MAX_PENDING_REQUESTS} of them; the first subscription drains them in order, and from
+ * then on each request is passed straight to the transport and nothing is retained. Every
+ * request is numbered in the order it was submitted, the opening one
+ * {@link OPENING_REQUEST_SEQ}, and `onSent` is told how far the drain got, so the channel can
+ * tell a request submitted locally from one that went out on the wire.
+ *
+ * Once the transport lets go of the stream — the channel closed — further requests are
+ * refused; a later subscription, which the transport does not make, would see only what is
+ * submitted after it.
+ *
+ * The transport calls `subscribe` and its teardown from its own listeners, where no Effect is
+ * running, so the state is a `MutableRef`.
+ */
+export const makeRequestInput = (onSent: (throughSeq: number) => void): RequestInput => {
+  const state = MutableRef.make<InputState>({ _tag: 'Buffering', pending: [] })
+  const nextSeq = MutableRef.make(OPENING_REQUEST_SEQ)
+
+  const takeSeq = (): number => {
+    const seq = MutableRef.get(nextSeq)
+    MutableRef.set(nextSeq, seq + 1)
+
+    return seq
+  }
+
+  /** Pass a request to the transport; whether it went out is whether the stream survived it. */
+  const forward = (
+    subscriber: Subscriber<Record<string, unknown>>,
+    request: Record<string, unknown>
+  ) => {
+    subscriber.next(request)
+
+    return !subscriber.closed
+  }
+
+  const requests = new Observable<Record<string, unknown>>((subscriber) => {
+    const current = MutableRef.get(state)
+    MutableRef.set(state, { _tag: 'Forwarding', subscriber })
+    if (current._tag === 'Buffering') {
+      let throughSeq = 0
+      for (const { seq, request } of current.pending) {
+        if (!forward(subscriber, request)) {
+          break
+        }
+        throughSeq = seq
+      }
+      if (throughSeq > 0) {
+        onSent(throughSeq)
+      }
+    }
+
+    return () => {
+      const now = MutableRef.get(state)
+      if (now._tag === 'Forwarding' && now.subscriber === subscriber) {
+        MutableRef.set(state, { _tag: 'Detached' })
+      }
+    }
+  })
+
+  const submit = (request: Record<string, unknown>): Result.Result<SendReceipt, CallFailure> => {
+    const current = MutableRef.get(state)
+    if (current._tag === 'Detached') {
+      return Result.fail(unknownFailure(CALL_NOT_OPEN))
+    }
+    if (current._tag === 'Forwarding') {
+      const seq = takeSeq()
+
+      return Result.succeed({ seq, isOnWire: forward(current.subscriber, request) })
+    }
+    if (current.pending.length >= MAX_PENDING_REQUESTS) {
+      return Result.fail(
+        unknownFailure(
+          `${MAX_PENDING_REQUESTS} requests are already waiting for the channel to open.`
+        )
+      )
+    }
+    const seq = takeSeq()
+    MutableRef.set(state, {
+      _tag: 'Buffering',
+      pending: Array.append(current.pending, { seq, request }),
+    })
+
+    return Result.succeed({ seq, isOnWire: false })
+  }
+
+  const complete = () => {
+    const current = MutableRef.get(state)
+    MutableRef.set(state, { _tag: 'Detached' })
+    if (current._tag === 'Forwarding') {
+      current.subscriber.complete()
+    }
+  }
+
+  return { requests, submit, complete }
+}
+
 /**
  * Bind a service descriptor to the connection and call one method of it.
  *
  * Each call opens its own channel; stopping the call releases it. Everything the call
  * reports afterwards goes to `onEvent`. Fails when the call cannot be made at all.
  *
- * A bidirectional call takes a stream of requests, and the transport subscribes to it only
- * once the channel is opened. A `ReplaySubject` holds what was sent before that — and
- * replays it if the channel re-opens after a drop.
+ * The transport sends a call's requests only once its channel is opened. A bidirectional
+ * call's requests go through {@link makeRequestInput}, which says when they went out; the
+ * opening request of any other call is known to have gone out only once a response arrives.
  */
 export const startCall = Effect.fnUntraced(function* (
   client: DXLinkClient,
@@ -91,7 +220,11 @@ export const startCall = Effect.fnUntraced(function* (
 
   const maybeInput =
     method.methodKind === 'bidi_streaming'
-      ? Option.some(new ReplaySubject<Record<string, unknown>>())
+      ? Option.some(
+          makeRequestInput((throughSeq) => {
+            onEvent({ _tag: 'Sent', throughSeq })
+          })
+        )
       : Option.none()
 
   const subscription = yield* Effect.try({
@@ -99,8 +232,10 @@ export const startCall = Effect.fnUntraced(function* (
       Option.match(maybeInput, {
         onNone: () => call({ ...request }),
         onSome: (input) => {
-          const output = call(input)
-          input.next({ ...request })
+          const output = call(input.requests)
+          // NOTE: the stream is fresh and not yet subscribed, so the opening request is
+          // buffered and cannot be refused.
+          input.submit({ ...request })
 
           return output
         },
@@ -124,12 +259,13 @@ export const startCall = Effect.fnUntraced(function* (
     maybeSend: Option.map(
       maybeInput,
       (input) => (message: Message) =>
-        Effect.try({
-          try: () => {
-            input.next({ ...message })
-          },
-          catch: describeCallFailure,
-        })
+        Effect.flatMap(
+          Effect.try({
+            try: () => input.submit({ ...message }),
+            catch: describeCallFailure,
+          }),
+          Effect.fromResult
+        )
     ),
     // NOTE: the subscription is released even when completing the request stream fails, so
     // a failed stop never leaves the call listening.

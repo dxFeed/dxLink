@@ -1,8 +1,16 @@
-import { Context, Effect, HashMap, Layer, Option, Predicate, Ref, Schema } from 'effect'
+import { Context, Effect, Layer, Option, Predicate, Queue, Schema } from 'effect'
 
-import { type DXLinkClient, DXLinkLogLevel, DXLinkWebSocketClient } from '@dxfeed/dxlink-api'
+import {
+  type DXLinkAuthState,
+  type DXLinkClient,
+  type DXLinkConnectionDetails,
+  DXLinkConnectionState,
+  type DXLinkError,
+  DXLinkLogLevel,
+  DXLinkWebSocketClient,
+} from '@dxfeed/dxlink-api'
 
-import type { ClientParams } from './model'
+import type { ClientParams, ClientStatus, ConnectionDetails } from './model'
 
 /**
  * The dxLink client of the current session.
@@ -30,17 +38,6 @@ export class ClientBuildError extends Schema.TaggedError<ClientBuildError>()('Cl
   }
 }
 
-/** A Command addressed a session whose client is gone. */
-export class SessionClientNotFound extends Schema.TaggedError<SessionClientNotFound>()(
-  'SessionClientNotFound',
-  { sessionId: Schema.Finite }
-) {
-  /** What the console logs for it. */
-  get reason(): string {
-    return 'No connection is open.'
-  }
-}
-
 /** The client of a session threw when it was asked to act. */
 export class ClientCallError extends Schema.TaggedError<ClientCallError>()('ClientCallError', {
   cause: Schema.Defect(),
@@ -51,86 +48,96 @@ export class ClientCallError extends Schema.TaggedError<ClientCallError>()('Clie
   }
 }
 
+/** Ask the client of the session to act, failing with what it throws. */
+export const callClient = Effect.fn('callClient')(function* (act: (client: DXLinkClient) => void) {
+  const client = yield* DxLinkClient
+  yield* Effect.try({
+    try: () => act(client),
+    catch: (cause) => new ClientCallError({ cause }),
+  })
+})
+
 /**
- * The clients of the console's sessions, by session id.
+ * How a session creates its client.
  *
- * The console's connection panel reconnects the client and authorizes it, but the client
- * belongs to the `Session` component below the console. Each session's client registers
- * itself here for as long as it lives, so the console's Commands find it by the session id
- * in the console's Model, and find `None` once the session is gone.
+ * A debug console deliberately limits reconnection to one attempt and logs at DEBUG: what the
+ * protocol does is the thing being looked at. A test replaces the factory with
+ * `Layer.succeed(DxLinkClientFactory, (params) => fake)` to drive a client it controls.
  */
-export class SessionClients extends Context.Service<
-  SessionClients,
-  Readonly<{
-    register: (sessionId: number, client: DXLinkClient) => Effect.Effect<void>
-    unregister: (sessionId: number) => Effect.Effect<void>
-    get: (sessionId: number) => Effect.Effect<Option.Option<DXLinkClient>>
-    /** Ask the client of a session to act, failing when it is gone or throws. */
-    call: (
-      sessionId: number,
-      act: (client: DXLinkClient) => void
-    ) => Effect.Effect<void, SessionClientNotFound | ClientCallError>
-  }>
->()('@dxfeed/dxlink-console-effect-core/SessionClients') {
-  static readonly layer = Layer.effect(
-    SessionClients,
-    Effect.gen(function* () {
-      const clients = yield* Ref.make(HashMap.empty<number, DXLinkClient>())
+export const DxLinkClientFactory = Context.Reference<(params: ClientParams) => DXLinkClient>(
+  '@dxfeed/dxlink-console-effect-core/DxLinkClientFactory',
+  {
+    defaultValue: () => (params) =>
+      new DXLinkWebSocketClient({
+        keepaliveInterval: params.keepaliveInterval,
+        keepaliveTimeout: params.keepaliveTimeout,
+        acceptKeepaliveTimeout: params.acceptKeepaliveTimeout,
+        logLevel: DXLinkLogLevel.DEBUG,
+        maxReconnectAttempts: 1,
+      }),
+  }
+)
 
-      const get = (sessionId: number) => Effect.map(Ref.get(clients), HashMap.get(sessionId))
+const toConnectionDetails = (details: DXLinkConnectionDetails): ConnectionDetails => ({
+  clientVersion: details.clientVersion,
+  maybeServerVersion: Option.fromNullishOr(details.serverVersion),
+  maybeServerKeepaliveTimeout: Option.fromNullishOr(details.serverKeepaliveTimeout),
+})
 
-      const call = Effect.fn('SessionClients.call')(function* (
-        sessionId: number,
-        act: (client: DXLinkClient) => void
-      ): Effect.fn.Return<void, SessionClientNotFound | ClientCallError> {
-        const maybeClient = yield* get(sessionId)
-        if (Option.isNone(maybeClient)) {
-          return yield* new SessionClientNotFound({ sessionId })
-        }
-        yield* Effect.try({
-          try: () => act(maybeClient.value),
-          catch: (cause) => new ClientCallError({ cause }),
-        })
-      })
+/** Read the connection straight off the client. Details only exist while a connection does. */
+export const readClientStatus = (client: DXLinkClient): ClientStatus => {
+  const connection = client.getConnectionState()
 
-      return SessionClients.of({
-        register: (sessionId, client) => Ref.update(clients, HashMap.set(sessionId, client)),
-        unregister: (sessionId) => Ref.update(clients, HashMap.remove(sessionId)),
-        get,
-        call,
-      })
-    })
-  )
+  return {
+    connection,
+    maybeDetails:
+      connection === DXLinkConnectionState.NOT_CONNECTED
+        ? Option.none()
+        : Option.some(toConnectionDetails(client.getConnectionDetails())),
+  }
 }
+
+/**
+ * One thing a session's client reported, in the order its listeners were called.
+ *
+ * `ChangedConnection` carries the status read when the connection changed, since a later read
+ * would describe a later moment. An error is kept as the client gave it: it is stamped with
+ * the time when the session takes it from the queue.
+ */
+export type ClientReport =
+  | Readonly<{ _tag: 'ChangedConnection'; status: ClientStatus }>
+  | Readonly<{ _tag: 'ChangedAuth'; auth: DXLinkAuthState }>
+  | Readonly<{ _tag: 'ReportedError'; error: DXLinkError }>
+
+/**
+ * What the client of the session has reported and the session has not yet taken.
+ *
+ * The client's listeners are attached before it is asked to connect and write here, so what
+ * `connect` reports synchronously — an invalid URL fails at once — waits for the session to
+ * take it instead of being lost. The session drains it for as long as it is mounted, and the
+ * client reports a few things per connection attempt, so it is not bounded.
+ */
+export class ClientReports extends Context.Service<ClientReports, Queue.Dequeue<ClientReport>>()(
+  '@dxfeed/dxlink-console-effect-core/ClientReports'
+) {}
 
 /**
  * The client of one session, built when the Layer is built and closed when it is released.
  *
- * A debug console deliberately limits reconnection to one attempt and logs at DEBUG: what
- * the protocol does is the thing being looked at.
+ * The client is created with its close finalizer, its listeners are attached, and only then is
+ * it asked to connect. The listeners are removed before the client is closed, so closing an
+ * unmounted session's client reports nothing.
  */
 export const makeClientLayer = (
-  sessionId: number,
   params: ClientParams
-): Layer.Layer<DxLinkClient, ClientBuildError, SessionClients> =>
-  Layer.effect(
-    DxLinkClient,
+): Layer.Layer<DxLinkClient | ClientReports, ClientBuildError> =>
+  Layer.effectContext(
     Effect.gen(function* () {
-      const clients = yield* SessionClients
+      const makeClient = yield* DxLinkClientFactory
+      const reports = yield* Queue.unbounded<ClientReport>()
       const client = yield* Effect.acquireRelease(
         Effect.try({
-          try: () => {
-            const created = new DXLinkWebSocketClient({
-              keepaliveInterval: params.keepaliveInterval,
-              keepaliveTimeout: params.keepaliveTimeout,
-              acceptKeepaliveTimeout: params.acceptKeepaliveTimeout,
-              logLevel: DXLinkLogLevel.DEBUG,
-              maxReconnectAttempts: 1,
-            })
-            created.connect(params.url)
-
-            return created
-          },
+          try: () => makeClient(params),
           catch: (cause) => new ClientBuildError({ cause }),
         }),
         (created) =>
@@ -138,10 +145,41 @@ export const makeClientLayer = (
             created.close()
           })
       )
-      yield* Effect.acquireRelease(clients.register(sessionId, client), () =>
-        clients.unregister(sessionId)
-      )
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          // NOTE: the client calls these synchronously, where no Effect is running.
+          const handleConnectionState = () => {
+            Queue.offerUnsafe(reports, {
+              _tag: 'ChangedConnection',
+              status: readClientStatus(client),
+            })
+          }
+          const handleAuthState = (auth: DXLinkAuthState) => {
+            Queue.offerUnsafe(reports, { _tag: 'ChangedAuth', auth })
+          }
+          const handleError = (error: DXLinkError) => {
+            Queue.offerUnsafe(reports, { _tag: 'ReportedError', error })
+          }
+          client.addConnectionStateChangeListener(handleConnectionState)
+          client.addAuthStateChangeListener(handleAuthState)
+          client.addErrorListener(handleError)
 
-      return client
+          return { handleConnectionState, handleAuthState, handleError }
+        }),
+        ({ handleConnectionState, handleAuthState, handleError }) =>
+          Effect.sync(() => {
+            client.removeConnectionStateChangeListener(handleConnectionState)
+            client.removeAuthStateChangeListener(handleAuthState)
+            client.removeErrorListener(handleError)
+          })
+      )
+      yield* Effect.try({
+        try: () => {
+          client.connect(params.url)
+        },
+        catch: (cause) => new ClientBuildError({ cause }),
+      })
+
+      return Context.make(DxLinkClient, client).pipe(Context.add(ClientReports, reports))
     })
   )

@@ -304,7 +304,6 @@ export const rowsOf = (
 
 export const update = FeedChannelDef.update(($, message) => {
   const model = $.model
-  const channelId = $.props.channelId
 
   return FeedChannelMessage.match(message, {
     SucceededOpenChannel: ({ channelState, protocolChannelId, parameters }) =>
@@ -408,7 +407,7 @@ export const update = FeedChannelDef.update(($, message) => {
           ),
           Option.match({
             onNone: () => model,
-            onSome: (subscription) => $.run(AddSubscription.make({ channelId, subscription })),
+            onSome: (subscription) => $.run(AddSubscription.make({ subscription })),
           })
         )
       ),
@@ -434,7 +433,7 @@ export const update = FeedChannelDef.update(($, message) => {
           ),
           Option.match({
             onNone: () => model,
-            onSome: (subscription) => $.run(RemoveSubscription.make({ channelId, subscription })),
+            onSome: (subscription) => $.run(RemoveSubscription.make({ subscription })),
           })
         )
       ),
@@ -448,8 +447,7 @@ export const update = FeedChannelDef.update(($, message) => {
 
     FailedRemoveSubscription: ({ error }) => withError(model, error),
 
-    ClickedClearSubscriptions: () =>
-      whenOpened(model, () => $.run(ClearSubscriptions.make({ channelId }))),
+    ClickedClearSubscriptions: () => whenOpened(model, () => $.run(ClearSubscriptions.make())),
 
     SucceededClearSubscriptions: () =>
       mapSubscriptions(model, (state) => UiStruct.evolve(state, { subscriptions: [] })),
@@ -525,7 +523,6 @@ export const update = FeedChannelDef.update(($, message) => {
           onSome: ({ configuration }) =>
             $.run(
               ConfigureFeed.make({
-                channelId,
                 aggregationPeriod: configuration.aggregationPeriod,
                 dataFormat: configuration.dataFormat,
                 rows: Array.map(configuration.rows, (row) => ({
@@ -632,7 +629,7 @@ export const update = FeedChannelDef.update(($, message) => {
                     maybeChartError: Option.none(),
                   })
                 )
-              ).run(SetCandleSubscription.make({ channelId, generation, subscription }))
+              ).run(SetCandleSubscription.make({ generation, subscription }))
             },
           })
         )

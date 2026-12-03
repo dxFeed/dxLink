@@ -119,21 +119,59 @@ export const eventType = (event: FeedEvent): string => {
   return Predicate.isString(type) && type !== '' ? type : UNKNOWN
 }
 
-/** Upsert a batch: one row per {@link eventKey} within each event type, the latest winning. */
-export const upsertEvents = (events: EventsByType, batch: ReadonlyArray<FeedEvent>): EventsByType =>
-  Array.reduce(batch, events, (accumulated, event) => {
-    const type = eventType(event)
+/**
+ * Set `key` of a record being built, as an own property even when the key is `__proto__`,
+ * which a plain assignment would take for the prototype.
+ */
+const setOwn = <A>(record: Record<string, A>, key: string, value: A): void => {
+  if (key === '__proto__') {
+    globalThis.Object.defineProperty(record, key, {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  } else {
+    record[key] = value
+  }
+}
 
-    return Record.set(
-      accumulated,
-      type,
-      Record.set(
-        Option.getOrElse(Record.get(accumulated, type), () => ({})),
-        eventKey(event),
-        event
-      )
-    )
+/**
+ * Upsert a batch: one row per {@link eventKey} within each event type, the latest winning.
+ *
+ * A row that is updated keeps its place, and a new row or event type comes after those
+ * already there. Each event type the batch touches has its rows copied once, and the types it
+ * does not touch keep their rows as they were — the same object — so the cost of a batch is
+ * its size plus the rows of the types it touches, however many events it carries.
+ */
+export const upsertEvents = (
+  events: EventsByType,
+  batch: ReadonlyArray<FeedEvent>
+): EventsByType => {
+  if (Array.isReadonlyArrayEmpty(batch)) {
+    return events
+  }
+  // NOTE: the copies are built in place, which is what keeps a batch linear; nothing else
+  // sees them until they are returned.
+  const touched = new Map<string, Record<string, FeedEvent>>()
+  for (const event of batch) {
+    const type = eventType(event)
+    const rows =
+      touched.get(type) ??
+      Option.match(Record.get(events, type), {
+        onNone: (): Record<string, FeedEvent> => ({}),
+        onSome: (existing): Record<string, FeedEvent> => ({ ...existing }),
+      })
+    touched.set(type, rows)
+    setOwn(rows, eventKey(event), event)
+  }
+  const next: Record<string, Record<string, FeedEvent>> = { ...events }
+  touched.forEach((rows, type) => {
+    setOwn(next, type, rows)
   })
+
+  return next
+}
 
 /** Columns shown first when present, while the server has reported no field order. */
 const PRIORITY_FIELDS = ['eventSymbol', 'eventType']

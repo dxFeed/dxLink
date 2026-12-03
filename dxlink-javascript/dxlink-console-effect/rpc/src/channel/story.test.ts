@@ -8,11 +8,14 @@ import { type Config, RpcConfigCodec, Validation } from '../request/model'
 import { REGISTRY_NOT_RETAINED } from '../service'
 import {
   MAX_MESSAGES,
+  MAX_PENDING_REQUESTS,
   RpcChannelMessage,
   RpcChannelNoDeps,
   SendRequest,
   UNREADABLE_CONFIG,
   ValidateSendRequest,
+  canSend,
+  pendingRequestCount,
   summarize,
 } from './index'
 
@@ -42,7 +45,7 @@ const bidiProps = { channelId: '8', config: RpcConfigCodec.encode(bidiConfig) }
 
 const sent = (json: string) => ({ time: '10:00:00', json })
 
-const opened = RpcChannelMessage.SucceededOpenCall({ sent: sent('{"symbol":"AAPL"}') })
+const opened = RpcChannelMessage.SucceededOpenCall({ submitted: sent('{"symbol":"AAPL"}') })
 
 /** A bidirectional call that is open and whose next request passed its check. */
 const openBidiStory = Effect.gen(function* () {
@@ -117,9 +120,11 @@ describe('opening a call', () => {
           .send(RpcChannelMessage.ReceivedResponses({ responses: [sent('{"id":"1"}')] }))
           .send(RpcChannelMessage.EndedCall())
         assert.deepStrictEqual(s.model.requests, [
-          { id: 1, time: '10:00:00', json: '{"symbol":"AAPL"}' },
+          { id: 1, seq: 1, time: '10:00:00', json: '{"symbol":"AAPL"}' },
         ])
         assert.deepStrictEqual(s.model.responses, [{ id: 2, time: '10:00:00', json: '{"id":"1"}' }])
+        // A response is the sign that the opening request went out.
+        assert.strictEqual(s.model.wireSeq, 1)
         assert.strictEqual(s.model.callState, 'Completed')
         assert.deepStrictEqual(
           summarize(s.model).maybeStatus,
@@ -195,9 +200,7 @@ describe('a bidirectional call', () => {
   it.effect('checks its next request once the call is open', () =>
     Effect.gen(function* () {
       const s = yield* Story.make(RpcChannelNoDeps, bidiProps)
-      s.send(opened).expectExact(
-        ValidateSendRequest.make({ channelId: '8', json: bidiConfig.requestTemplate })
-      )
+      s.send(opened).expectExact(ValidateSendRequest.make({ json: bidiConfig.requestTemplate }))
       assert.deepStrictEqual(s.model.sendValidation, Validation.Pending())
       s.resolve(
         ValidateSendRequest,
@@ -216,10 +219,14 @@ describe('a bidirectional call', () => {
     Effect.gen(function* () {
       const s = yield* openBidiStory
       s.send(RpcChannelMessage.ClickedSend())
-        .expectExact(SendRequest.make({ channelId: '8', json: bidiConfig.requestTemplate }))
+        .expectExact(SendRequest.make({ json: bidiConfig.requestTemplate }))
         .resolve(
           SendRequest,
-          RpcChannelMessage.SucceededSendRequest({ sent: sent('{"symbol":""}') })
+          RpcChannelMessage.SucceededSendRequest({
+            submitted: sent('{"symbol":""}'),
+            seq: 2,
+            isOnWire: true,
+          })
         )
       assert.deepStrictEqual(
         s.model.requests.map((entry) => entry.json),
@@ -251,7 +258,7 @@ describe('a bidirectional call', () => {
       const s = yield* openBidiStory
       s.send(RpcChannelMessage.UpdatedSendJson({ value: '{"smybol":""}' }))
         .send(RpcChannelMessage.UpdatedSendJson({ value: '{"symbol":"MSFT"}' }))
-        .expectExact(ValidateSendRequest.make({ channelId: '8', json: '{"symbol":"MSFT"}' }))
+        .expectExact(ValidateSendRequest.make({ json: '{"symbol":"MSFT"}' }))
       assert.deepStrictEqual(
         s.interrupted.map((command) => command.name),
         ['rpc/ValidateSendRequest']
@@ -330,7 +337,7 @@ describe('a bidirectional call that is not open', () => {
       assert.strictEqual(s.model.callState, 'Opening')
       assert.deepStrictEqual(s.model.sendValidation, Validation.Pending())
       s.send(opened)
-        .expectExact(ValidateSendRequest.make({ channelId: '8', json: '{"symbol":"MSFT"}' }))
+        .expectExact(ValidateSendRequest.make({ json: '{"symbol":"MSFT"}' }))
         .resolve(
           ValidateSendRequest,
           RpcChannelMessage.SucceededValidateSendRequest({
@@ -388,7 +395,7 @@ describe('closing', () => {
       assert.deepStrictEqual(s.model, {
         ...before,
         callState: 'Closed',
-        card: ChannelCard.Closed(),
+        card: ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false }),
       })
       assert.deepStrictEqual(
         summarize(s.model).maybeStatus,
@@ -409,7 +416,10 @@ describe('closing', () => {
         .send(RpcChannelMessage.FailedCall({ error }))
         .send(RpcChannelMessage.FailedOpenCall({ error }))
         .send(RpcChannelMessage.FailedSendRequest({ error }))
-        .send(RpcChannelMessage.SucceededSendRequest({ sent: sent('{}') }))
+        .send(
+          RpcChannelMessage.SucceededSendRequest({ submitted: sent('{}'), seq: 2, isOnWire: true })
+        )
+        .send(RpcChannelMessage.SentRequests({ throughSeq: 1 }))
         .send(RpcChannelMessage.FailedValidateSendRequest({ json: closed.sendJson, error }))
         .send(
           RpcChannelMessage.SucceededValidateSendRequest({
@@ -450,7 +460,10 @@ describe('closing', () => {
       const s = yield* Story.make(RpcChannelNoDeps, unaryProps)
       s.send(RpcChannelMessage.FailedChannelConnector({ error }))
       assert.strictEqual(s.model.callState, 'Closed')
-      assert.deepStrictEqual(s.model.card, ChannelCard.Closed())
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
       assert.deepStrictEqual(s.model.errorLog.errors[0], { id: 1, ...error })
       assert.deepStrictEqual(s.subscriptions, [])
     })
@@ -491,6 +504,177 @@ describe('the card', () => {
         ChannelCard.Open({ isExpanded: true, isErrorListOpen: false })
       )
       assert.deepStrictEqual(s.model.errorLog.errors, [])
+    })
+  )
+})
+
+describe('a request submitted locally and one sent on the wire', () => {
+  it.effect('the opening request is submitted until the transport says it went out', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiStory
+      assert.strictEqual(s.model.wireSeq, 0)
+      assert.strictEqual(pendingRequestCount(s.model), 1)
+      s.send(RpcChannelMessage.SentRequests({ throughSeq: 1 }))
+      assert.strictEqual(s.model.wireSeq, 1)
+      assert.strictEqual(pendingRequestCount(s.model), 0)
+    })
+  )
+
+  it.effect('a request sent while the channel opens waits, and goes out with the drain', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiStory
+      s.send(RpcChannelMessage.ClickedSend()).resolve(
+        SendRequest,
+        RpcChannelMessage.SucceededSendRequest({
+          submitted: sent('{"symbol":""}'),
+          seq: 2,
+          isOnWire: false,
+        })
+      )
+      assert.strictEqual(pendingRequestCount(s.model), 2)
+      // A report that only the opening request went out leaves the later one waiting.
+      s.send(RpcChannelMessage.SentRequests({ throughSeq: 1 }))
+      assert.strictEqual(pendingRequestCount(s.model), 1)
+      s.send(RpcChannelMessage.SentRequests({ throughSeq: 2 }))
+      assert.strictEqual(pendingRequestCount(s.model), 0)
+      // An older report, arriving late, does not undo a newer one.
+      s.send(RpcChannelMessage.SentRequests({ throughSeq: 1 }))
+      assert.strictEqual(s.model.wireSeq, 2)
+    })
+  )
+
+  it.effect('a request that went straight out means every earlier one did too', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiStory
+      s.send(RpcChannelMessage.ClickedSend()).resolve(
+        SendRequest,
+        RpcChannelMessage.SucceededSendRequest({
+          submitted: sent('{"symbol":""}'),
+          seq: 2,
+          isOnWire: true,
+        })
+      )
+      assert.strictEqual(s.model.wireSeq, 2)
+      assert.strictEqual(pendingRequestCount(s.model), 0)
+    })
+  )
+
+  it.effect('a call closed before its channel opened keeps its request as never sent', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiStory
+      s.send(RpcChannelMessage.ClickedCloseCard())
+      assert.strictEqual(s.model.callState, 'Closed')
+      assert.strictEqual(s.model.requests.length, 1)
+      assert.strictEqual(pendingRequestCount(s.model), 1)
+    })
+  )
+
+  it.effect(`no more than ${MAX_PENDING_REQUESTS} requests are sent while the channel opens`, () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiStory
+      // The opening request is waiting already.
+      for (let seq = 2; seq <= MAX_PENDING_REQUESTS; seq++) {
+        s.send(RpcChannelMessage.ClickedSend()).resolve(
+          SendRequest,
+          RpcChannelMessage.SucceededSendRequest({ submitted: sent('{}'), seq, isOnWire: false })
+        )
+      }
+      assert.strictEqual(pendingRequestCount(s.model), MAX_PENDING_REQUESTS)
+      assert.isFalse(canSend(s.model))
+      s.send(RpcChannelMessage.ClickedSend()).expectNone()
+
+      s.send(RpcChannelMessage.SentRequests({ throughSeq: MAX_PENDING_REQUESTS }))
+      assert.isTrue(canSend(s.model))
+      s.send(RpcChannelMessage.ClickedSend())
+        .expectExact(SendRequest.make({ json: bidiConfig.requestTemplate }))
+        .resolve(
+          SendRequest,
+          RpcChannelMessage.SucceededSendRequest({
+            submitted: sent('{}'),
+            seq: MAX_PENDING_REQUESTS + 1,
+            isOnWire: true,
+          })
+        )
+    })
+  )
+})
+
+describe('a closed card keeps its record', () => {
+  it.effect('closing a completed call keeps its outcome, its messages and its errors', () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(RpcChannelNoDeps, unaryProps)
+      s.send(opened)
+        .send(RpcChannelMessage.ReceivedResponses({ responses: [sent('{"id":"1"}')] }))
+        .send(RpcChannelMessage.EndedCall())
+      const completed = s.model
+      s.send(RpcChannelMessage.ClickedCloseCard())
+      assert.deepStrictEqual(s.model, {
+        ...completed,
+        card: ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false }),
+      })
+      assert.deepStrictEqual(
+        summarize(s.model).maybeStatus,
+        Option.some({ label: 'completed', tone: 'Neutral' })
+      )
+      assert.deepStrictEqual(s.subscriptions, [])
+    })
+  )
+
+  it.effect('closing a failed call keeps it failed, with its error list usable', () =>
+    Effect.gen(function* () {
+      const error = { type: 'BAD_ACTION', message: 'rejected', time: '10:09' }
+      const s = yield* openBidiStory
+      s.send(RpcChannelMessage.FailedCall({ error }))
+        .send(RpcChannelMessage.ClickedCloseCard())
+        .send(RpcChannelMessage.RequestedOpenCardErrors())
+      assert.strictEqual(s.model.callState, 'Failed')
+      assert.deepStrictEqual(
+        summarize(s.model).maybeStatus,
+        Option.some({ label: 'failed', tone: 'Danger' })
+      )
+      assert.deepStrictEqual(summarize(s.model).errors, [{ id: 1, ...error }])
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: true })
+      )
+      s.send(RpcChannelMessage.ClickedClearCardErrors())
+      assert.deepStrictEqual(s.model.errorLog.errors, [])
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
+    })
+  )
+
+  it.effect('a closed card collapses and expands without running its call again', () =>
+    Effect.gen(function* () {
+      const s = yield* openBidiStory
+      s.send(RpcChannelMessage.ClickedCloseCard())
+        .send(RpcChannelMessage.ClickedToggleCard())
+        .send(RpcChannelMessage.ClickedToggleCard())
+        .expectNone()
+      assert.deepStrictEqual(
+        s.model.card,
+        ChannelCard.Closed({ isExpanded: true, isErrorListOpen: false })
+      )
+      assert.deepStrictEqual(s.subscriptions, [])
+    })
+  )
+
+  it.effect('a completed call whose card is closed takes no late Command result', () =>
+    Effect.gen(function* () {
+      const error = { type: 'UNKNOWN', message: 'late', time: '10:10' }
+      const s = yield* openBidiStory
+      s.send(RpcChannelMessage.EndedCall()).send(RpcChannelMessage.ClickedCloseCard())
+      const closed = s.model
+      s.send(
+        RpcChannelMessage.SucceededSendRequest({ submitted: sent('{}'), seq: 2, isOnWire: true })
+      )
+        .send(RpcChannelMessage.FailedSendRequest({ error }))
+        .send(RpcChannelMessage.FailedCall({ error }))
+        .send(RpcChannelMessage.SentRequests({ throughSeq: 1 }))
+      assert.deepStrictEqual(s.model, closed)
+      assert.strictEqual(s.model.callState, 'Completed')
     })
   )
 })

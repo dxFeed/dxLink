@@ -8,11 +8,12 @@ import {
   channelLive,
   clearErrors,
   closeChannelCard,
+  isChannelCardOpen,
   toggleChannelCard,
   withChannelErrorList,
 } from '@dxfeed/dxlink-console-effect-core'
 
-import { DomHandles } from '../service'
+import { DomHandle } from '../service'
 import { ConfigureDomChannel } from './command'
 import { connect } from './connect'
 import { DomChannelMessage } from './message'
@@ -89,11 +90,7 @@ export const DomChannelNoDeps = Html.component({
       }),
     ClickedApplyConfiguration: ($) =>
       $.model.lifecycle._tag === 'Opened'
-        ? $.run(
-            ConfigureDomChannel.make(
-              toConfigureArgs($.props.channelId, $.model.lifecycle.acceptForm)
-            )
-          )
+        ? $.run(ConfigureDomChannel.make(toConfigureArgs($.model.lifecycle.acceptForm)))
         : $.model,
     SucceededConfigureDomChannel: ($) => $.model,
     FailedConfigureDomChannel: ($, { error }) => $.evolve({ errorLog: logError(error) }),
@@ -105,11 +102,11 @@ export const DomChannelNoDeps = Html.component({
     RequestedCloseCardErrors: ($) => $.evolve({ card: withChannelErrorList(false) }),
   },
   subscriptions: ({ model, props }) => [
-    model.card._tag === 'Open' &&
+    isChannelCardOpen(model.card) &&
       needsConnection(model.lifecycle) &&
       channelLive({
         channelId: props.channelId,
-        channel: { channelId: props.channelId, maybeConfig: model.maybeConfig },
+        channel: { maybeConfig: model.maybeConfig },
         connect,
         onDefect: (error) => DomChannelMessage.FailedConnector({ error }),
       }),
@@ -126,11 +123,18 @@ export const DomChannelNoDeps = Html.component({
       onClearErrors: DomChannelMessage.ClickedClearCardErrors(),
       onRequestedOpenErrors: DomChannelMessage.RequestedOpenCardErrors(),
       onRequestedCloseErrors: DomChannelMessage.RequestedCloseCardErrors(),
+      // NOTE: a closed card keeps its body as a record: its lifecycle is `Closed`, which the
+      // body draws as the last book received, with no configuration form.
       children: [DomChannelBody(h, model)],
     }),
 })
 
-/** The DOM channel as the console renders it: it brings its Command and its live handles. */
+/**
+ * The DOM channel as the console renders it: it brings its Command and its live handle, built
+ * once per card, so the Command acts on the channel of the card that issued it.
+ */
 export const DomChannel = DomChannelNoDeps.pipe(
-  Component.provide(ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandles.layer)))
+  Component.provide(ConfigureDomChannel.layer.pipe(Layer.provideMerge(DomHandle.layer)), {
+    local: true,
+  })
 )

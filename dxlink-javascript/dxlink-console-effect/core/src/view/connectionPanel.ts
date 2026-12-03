@@ -5,41 +5,44 @@ import { DXLinkConnectionState } from '@dxfeed/dxlink-api'
 
 import type { ChannelStatus } from '../channel/plugin'
 import type { ConsoleConfig } from '../domain/config'
+import { connectionFormErrors, toClientParams } from '../domain/connectionForm'
 import { ErrorCenter } from '../kit/errorCenter'
 import { TextField } from '../kit/fields'
 import { Button, CARD_CLASS, Chip, DIVIDER_CLASS, MUTED_TEXT_CLASS } from '../kit/style'
-import { type ClientStatus, ConsoleMessage, type ConsoleModel, Session } from '../model'
+import { ConsoleMessage, type ConsoleModel, Session } from '../model'
 
-/** The connection as the panel shows it: no session reads the same as a closed socket. */
-const connectionOf = (session: Session): DXLinkConnectionState =>
+/** Where the console's connection stands, as its panel draws it. */
+type ConnectionPhase = 'Idle' | 'Connecting' | 'Connected' | 'Lost'
+
+/**
+ * The phase of the console's session. An open session whose client is `NOT_CONNECTED` is lost:
+ * the client only gets there after it has given up reconnecting.
+ */
+export const connectionPhaseOf = (session: Session): ConnectionPhase =>
   Session.match(session, {
-    Idle: () => DXLinkConnectionState.NOT_CONNECTED,
-    Opening: () => DXLinkConnectionState.CONNECTING,
-    Open: ({ status }) => status.connection,
+    Idle: () => 'Idle' as const,
+    Open: ({ connection }) =>
+      Match.value(connection.connection).pipe(
+        Match.withReturnType<ConnectionPhase>(),
+        Match.when(DXLinkConnectionState.NOT_CONNECTED, () => 'Lost'),
+        Match.when(DXLinkConnectionState.CONNECTING, () => 'Connecting'),
+        Match.when(DXLinkConnectionState.CONNECTED, () => 'Connected'),
+        Match.exhaustive
+      ),
   })
 
-const maybeStatusOf = (session: Session): Option.Option<ClientStatus> =>
-  session._tag === 'Open' ? Option.some(session.status) : Option.none()
-
-const statusChip = (connection: DXLinkConnectionState): ChannelStatus =>
-  Match.value(connection).pipe(
+const statusChip = (phase: ConnectionPhase): ChannelStatus =>
+  Match.value(phase).pipe(
     Match.withReturnType<ChannelStatus>(),
-    Match.when(DXLinkConnectionState.NOT_CONNECTED, () => ({
-      label: 'Not connected',
-      tone: 'Neutral',
-    })),
-    Match.when(DXLinkConnectionState.CONNECTING, () => ({
-      label: 'Connecting…',
-      tone: 'Warning',
-    })),
-    Match.when(DXLinkConnectionState.CONNECTED, () => ({
-      label: 'Connected',
-      tone: 'Success',
-    })),
+    Match.when('Idle', () => ({ label: 'Not connected', tone: 'Neutral' })),
+    Match.when('Connecting', () => ({ label: 'Connecting…', tone: 'Warning' })),
+    Match.when('Connected', () => ({ label: 'Connected', tone: 'Success' })),
+    Match.when('Lost', () => ({ label: 'Connection lost', tone: 'Danger' })),
     Match.exhaustive
   )
 
-const InfoLine = (h: Html.H<ConsoleMessage>, label: string, value: string) =>
+/** "Label: value", in the small print of a panel. */
+export const InfoLine = <M>(h: Html.H<M>, label: string, value: string) =>
   h.div
     .class(`text-xs leading-snug ${MUTED_TEXT_CLASS}`)
     .children(
@@ -51,20 +54,30 @@ const InfoLine = (h: Html.H<ConsoleMessage>, label: string, value: string) =>
  * Connection panel. The URL and keepalive fields are drafts seeded from the configuration
  * profile, which can also pin a field: a pinned field renders read-only rather than hidden,
  * since which endpoint you are talking to is worth seeing even when the deployment fixed it.
+ * A keepalive draft that is not a usable number of seconds says so and disables Connect.
+ *
+ * What is live about an open connection — the versions, Reconnect, the token form — is drawn
+ * by the session below this panel.
  */
 export const ConnectionPanel = (
   h: Html.H<ConsoleMessage>,
   model: ConsoleModel,
   config: ConsoleConfig
 ) => {
-  const connection = connectionOf(model.session)
-  const maybeDetails = Option.flatMap(maybeStatusOf(model.session), (status) => status.maybeDetails)
-  const isConnected = connection === DXLinkConnectionState.CONNECTED
-  const isConnecting = connection === DXLinkConnectionState.CONNECTING
-  const isFrozen = isConnected || isConnecting
+  const phase = connectionPhaseOf(model.session)
+  const maybeDetails =
+    model.session._tag === 'Open' ? model.session.connection.maybeDetails : Option.none()
+  const isFrozen = phase === 'Connecting' || phase === 'Connected'
   const isUrlPinned = Array.contains(config.locked, 'wsUrl')
   const isKeepalivePinned = Array.contains(config.locked, 'keepalive')
-  const status = statusChip(connection)
+  const errors = connectionFormErrors(model.form)
+  const canConnect = Option.isSome(toClientParams(model.form))
+  const status = statusChip(phase)
+  const keepaliveErrorProps = (maybeError: Option.Option<string>) =>
+    Option.match(maybeError, {
+      onNone: () => ({}),
+      onSome: (helperText) => ({ helperText, invalid: true }),
+    })
 
   return h.section
     .attr('aria-label', 'Connection')
@@ -93,6 +106,7 @@ export const ConnectionPanel = (
             onInput: (value) =>
               ConsoleMessage.UpdatedConnectionField({ field: 'KeepaliveInterval', value }),
             disabled: isFrozen || isKeepalivePinned,
+            ...keepaliveErrorProps(errors.keepaliveInterval),
           }),
           TextField(h, {
             id: 'dxlink-keepalive-timeout',
@@ -101,6 +115,7 @@ export const ConnectionPanel = (
             onInput: (value) =>
               ConsoleMessage.UpdatedConnectionField({ field: 'KeepaliveTimeout', value }),
             disabled: isFrozen || isKeepalivePinned,
+            ...keepaliveErrorProps(errors.keepaliveTimeout),
           }),
           TextField(h, {
             id: 'dxlink-accept-keepalive',
@@ -109,6 +124,7 @@ export const ConnectionPanel = (
             onInput: (value) =>
               ConsoleMessage.UpdatedConnectionField({ field: 'AcceptKeepalive', value }),
             disabled: isFrozen || isKeepalivePinned,
+            ...keepaliveErrorProps(errors.acceptKeepalive),
           }),
           TextField(h, {
             id: 'dxlink-server-keepalive',
@@ -124,26 +140,17 @@ export const ConnectionPanel = (
       h.div
         .class(`flex flex-wrap items-center gap-x-4 gap-y-3 border-t p-4 ${DIVIDER_CLASS}`)
         .children(
-          h.div.class('min-w-[200px] grow').children(
-            isConnected && [
-              InfoLine(
-                h,
-                'Client version',
-                Option.match(maybeDetails, {
-                  onNone: () => '—',
-                  onSome: (details) => details.clientVersion,
-                })
-              ),
-              InfoLine(
-                h,
-                'Server version',
-                Option.getOrElse(
-                  Option.flatMap(maybeDetails, (details) => details.maybeServerVersion),
-                  () => '—'
-                )
-              ),
-            ]
-          ),
+          h.div
+            .class('min-w-[200px] grow')
+            .children(
+              phase === 'Lost' &&
+                h.p
+                  .attr('role', 'status')
+                  .class('text-sm text-red-700 dark:text-red-400')
+                  .children(
+                    'The connection is closed and the client has stopped reconnecting; the connection errors say why. Connect starts a new session, which closes the channels below.'
+                  )
+            ),
           h.div.class('flex items-center gap-2').children(
             ErrorCenter(h, {
               errors: model.errorLog.errors,
@@ -154,19 +161,13 @@ export const ConnectionPanel = (
               scope: 'Connection',
               size: 'Medium',
             }),
-            Button(h, {
-              label: Match.value(connection).pipe(
-                Match.when(DXLinkConnectionState.NOT_CONNECTED, () => 'Connect'),
-                Match.when(DXLinkConnectionState.CONNECTING, () => 'Connecting…'),
-                Match.when(DXLinkConnectionState.CONNECTED, () => 'Reconnect'),
-                Match.exhaustive
-              ),
-              onClick: isConnected
-                ? ConsoleMessage.ClickedReconnect()
-                : ConsoleMessage.ClickedConnect(),
-              variant: 'Primary',
-              disabled: isConnecting,
-            }),
+            phase !== 'Connected' &&
+              Button(h, {
+                label: phase === 'Connecting' ? 'Connecting…' : 'Connect',
+                onClick: ConsoleMessage.ClickedConnect(),
+                variant: 'Primary',
+                disabled: phase === 'Connecting' || !canConnect,
+              }),
             Button(h, {
               label: 'Disconnect',
               onClick: ConsoleMessage.ClickedDisconnect(),
